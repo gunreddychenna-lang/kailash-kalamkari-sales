@@ -205,6 +205,10 @@
             <button type="button" onclick="openDatePicker('filter-to-date')" class="text-[#5C0612] p-0.5 shrink-0"><i class="fa-regular fa-calendar-days text-xs"></i></button>
           </div>
 
+          <button type="button" onclick="clearDateFilters()" class="col-span-2 sm:col-span-1 text-xs font-bold bg-[#FAF6EE] hover:bg-[#EFE5C9] border border-[#E5D5C6] rounded-xl px-3 py-2 text-[#5C0612] font-traditional whitespace-nowrap active:scale-95" title="Show all dates">
+            All Dates
+          </button>
+
           <select id="filter-store" onchange="resetPageAndRender()" class="text-xs font-bold bg-[#FAF6EE] border border-[#E5D5C6] rounded-xl p-2.5 text-stone-700 focus:outline-none font-sans w-full sm:w-auto">
             <option value="all">All Branches</option>
           </select>
@@ -656,6 +660,7 @@
           <div class="flex items-center gap-1.5 mt-1 first:mt-0">
             <div class="relative w-44">
               <input list="accounts-master-datalist" value="${split.account || ''}" placeholder="Select / Type Bank"
+                     oninput="updateRowSplitAccountLive('${uid}', ${idx}, this.value)"
                      onchange="updateRowSplitAccount('${uid}', ${idx}, this.value)"
                      class="w-full text-xs font-bold bg-white border ${!split.account ? 'border-rose-300 bg-rose-50/20' : 'border-[#E5D5C6]'} rounded-lg py-1.5 px-2.5 text-stone-800 focus:outline-none focus:ring-1 focus:ring-[#5C0612] font-sans">
             </div>
@@ -679,6 +684,18 @@
       }).join('');
     }
 
+    function clearDateFilters() {
+      const f = document.getElementById('filter-from-date');
+      const t = document.getElementById('filter-to-date');
+      if (f) f.value = '';
+      if (t) t.value = '';
+      resetPageAndRender();
+    }
+    function updateRowSplitAccountLive(uid, idx, account) {
+      const cleanAcc = (account || '').trim();
+      if (settlementRowsState[uid]?.[idx]) settlementRowsState[uid][idx].account = cleanAcc;
+      updateSplitBadgeInline(uid);
+    }
     function updateRowSplitAccount(uid, idx, account) {
       const cleanAcc = (account || '').trim();
       if (settlementRowsState[uid]?.[idx]) settlementRowsState[uid][idx].account = cleanAcc;
@@ -746,17 +763,29 @@
       } catch (err) { alert("Reset failed: " + err.message); }
     }
 
+    function normalizeSplitsForCompare(list) {
+      return (list || [])
+        .filter(s => s.account && s.account.trim() !== '' && parseFloat(s.amount) > 0)
+        .map(s => `${s.account.trim().toLowerCase()}:${Math.round((parseFloat(s.amount) || 0) * 100)}`)
+        .join('|');
+    }
+
     async function bulkSaveAllSettlements() {
       if (!isAdmin) return alert("🔒 Access Denied.");
       const items = [];
       billsList.forEach(b => {
         const validSplits = (settlementRowsState[b.invoiceUid] || []).filter(s => s.account && s.account.trim() !== '' && parseFloat(s.amount) > 0);
-        if (validSplits.length) items.push({ invoice_id: b.invoiceId, invoice_uid: b.invoiceUid, splits: validSplits });
+        if (!validSplits.length) return;
+        if (normalizeSplitsForCompare(validSplits) !== normalizeSplitsForCompare(b.settlements)) {
+          items.push({ invoice_id: b.invoiceId, invoice_uid: b.invoiceUid, splits: validSplits });
+        }
       });
-      if (!items.length) return alert("⚠️ No invoices have bank accounts assigned yet.");
+      if (!items.length) {
+        return alert("ℹ️ No new unsaved bank changes found.\n\nTip: Type or select a Bank Account in a Pending row first, then click Save.");
+      }
       try {
         const res = await apiFetch('/api/portal/settlements/save', { method: 'POST', body: JSON.stringify({ items }) });
-        alert(`✅ Saved ${res.updated_invoices} invoices to PostgreSQL!`);
+        alert(`✅ Saved ${res.updated_invoices} newly updated invoice(s) to PostgreSQL!`);
         await fetchSupabaseData();
       } catch (err) { alert("Bulk save failed: " + err.message); }
     }
