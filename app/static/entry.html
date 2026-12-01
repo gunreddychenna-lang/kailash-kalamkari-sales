@@ -1102,8 +1102,13 @@
         totalBillAmt += billAmt;
         totalCreditedAmt += credAmt;
 
+        const parts = (b.dateISO || '').split('-');
+        const billDateFmt = parts.length === 3 ? `${parts[2]}-${parts[1]}-${parts[0]}` : (b.dateISO || '');
         rows.push({
           slNo: rows.length + 1,
+          storeName: b.store || 'Main Branch',
+          channel: b.channel || 'Offline',
+          billDate: billDateFmt,
           billNo: b.billNo,
           agentName: b.agent || 'No Agent',
           billAmount: billAmt,
@@ -1136,25 +1141,28 @@
       if (!simple.rows.length) return alert("No settled invoices found for the selected dates / branch.");
 
       const { jsPDF } = window.jspdf;
-      const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+      const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
       const pageW = doc.internal.pageSize.getWidth();
 
       // Header Banner
       doc.setFillColor(92, 6, 18);
-      doc.rect(0, 0, pageW, 24, 'F');
+      doc.rect(0, 0, pageW, 22, 'F');
       doc.setFillColor(218, 165, 32);
-      doc.rect(0, 24, pageW, 1.5, 'F');
+      doc.rect(0, 22, pageW, 1.5, 'F');
 
       doc.setTextColor(239, 229, 201);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(14);
-      doc.text('KAILASH KALAMKARI - SETTLED INVOICES', 14, 11);
+      doc.text('KAILASH KALAMKARI - SETTLED INVOICES', 10, 10);
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8.5);
-      doc.text(`Dates: ${simple.fromDate} to ${simple.toDate}  |  Branch: ${simple.branch}  |  Settled Bills: ${simple.rows.length}  |  Total Credited: Rs. ${simple.totalCreditedAmt.toLocaleString('en-IN')}`, 14, 18.5);
+      doc.setFontSize(9);
+      doc.text(`Dates: ${simple.fromDate} to ${simple.toDate}  |  Branch: ${simple.branch}  |  Settled Bills: ${simple.rows.length}  |  Total Credited: Rs. ${simple.totalCreditedAmt.toLocaleString('en-IN')}`, 10, 17);
 
       const body = simple.rows.map(r => [
         String(r.slNo),
+        r.storeName,
+        r.channel,
+        r.billDate,
         r.billNo,
         r.agentName,
         r.billAmount.toLocaleString('en-IN'),
@@ -1162,6 +1170,9 @@
         r.account
       ]);
       body.push([
+        '',
+        '',
+        '',
         '',
         'TOTAL',
         `${simple.rows.length} Settled Bills`,
@@ -1171,30 +1182,33 @@
       ]);
 
       doc.autoTable({
-        startY: 30,
-        head: [['SL.NO', 'BILL NO', 'AGENT NAME', 'BILL AMOUNT', 'AMOUNT CREDITED', 'IN WHICH ACCOUNT']],
+        startY: 28,
+        head: [['SL.NO', 'STORE NAME', 'CHANNEL', 'BILL DATE', 'BILL NO', 'AGENT NAME', 'BILL AMOUNT', 'AMOUNT CREDITED', 'IN WHICH ACCOUNT']],
         body,
         theme: 'grid',
         headStyles: { fillColor: [92, 6, 18], textColor: [239, 229, 201], fontSize: 8 },
         bodyStyles: { fontSize: 8, textColor: [30, 30, 30] },
         columnStyles: {
-          0: { halign: 'center', cellWidth: 13 },
-          1: { cellWidth: 24 },
-          2: { cellWidth: 32 },
-          3: { halign: 'right', cellWidth: 24 },
-          4: { halign: 'right', fontStyle: 'bold', cellWidth: 28 },
-          5: { cellWidth: 'auto' }
+          0: { halign: 'center', cellWidth: 12 },
+          1: { cellWidth: 28 },
+          2: { cellWidth: 24 },
+          3: { cellWidth: 22 },
+          4: { cellWidth: 24 },
+          5: { cellWidth: 34 },
+          6: { halign: 'right', cellWidth: 24 },
+          7: { halign: 'right', fontStyle: 'bold', cellWidth: 28 },
+          8: { cellWidth: 'auto' }
         },
-        margin: { left: 10, right: 10 }
+        margin: { left: 8, right: 8 }
       });
 
       let nextY = doc.lastAutoTable.finalY + 8;
       if (simple.bankList.length) {
-        if (nextY > 250) { doc.addPage(); nextY = 16; }
+        if (nextY > 175) { doc.addPage(); nextY = 14; }
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(10);
         doc.setTextColor(92, 6, 18);
-        doc.text('ACCOUNT-WISE TOTAL CREDITED', 10, nextY);
+        doc.text('ACCOUNT-WISE TOTAL CREDITED', 8, nextY);
 
         doc.autoTable({
           startY: nextY + 3,
@@ -1207,8 +1221,8 @@
           headStyles: { fillColor: [92, 6, 18], textColor: [239, 229, 201], fontSize: 8.5 },
           bodyStyles: { fontSize: 8.5 },
           columnStyles: { 1: { halign: 'right', fontStyle: 'bold' } },
-          margin: { left: 10, right: 10 },
-          tableWidth: 110
+          margin: { left: 8, right: 8 },
+          tableWidth: 120
         });
       }
 
@@ -1235,20 +1249,23 @@
 
       const wb = XLSX.utils.book_new();
 
-      // Sheet 1: Exact Simple 6-Column Format (ONLY currently filtered bills!)
+      // Sheet 1: Exact Simple 9-Column Format
       const paymentsAoa = [
-        ["SL.NO", "BILL NO", "AGENT NAME", "BILL AMOUNT", "AMOUNT CREDITED", "IN WHICH ACCOUNT"],
+        ["SL.NO", "STORE NAME", "CHANNEL", "BILL DATE", "BILL NO", "AGENT NAME", "BILL AMOUNT", "AMOUNT CREDITED", "IN WHICH ACCOUNT"],
         ...simple.rows.map(r => [
           r.slNo,
+          r.storeName,
+          r.channel,
+          r.billDate,
           r.billNo,
           r.agentName,
           r.billAmount,
           r.creditedAmount,
           r.account
         ]),
-        ["", "TOTAL", `${simple.rows.length} Bills`, simple.totalBillAmt, simple.totalCreditedAmt, ""]
+        ["", "", "", "", "TOTAL", `${simple.rows.length} Bills`, simple.totalBillAmt, simple.totalCreditedAmt, ""]
       ];
-      XLSX.utils.book_append_sheet(wb, makeMobileSheet(paymentsAoa, [8, 14, 20, 14, 16, 26]), "Payments");
+      XLSX.utils.book_append_sheet(wb, makeMobileSheet(paymentsAoa, [8, 16, 14, 13, 14, 20, 14, 16, 26]), "Payments");
 
       // Sheet 2: Quick Account Summary (computed ONLY from the filtered rows)
       const summaryAoa = [
