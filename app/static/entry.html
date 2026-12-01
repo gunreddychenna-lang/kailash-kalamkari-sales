@@ -1138,12 +1138,78 @@
       }
     }
 
+    function getSimplePaymentRows() {
+      const fromDate = document.getElementById('filter-from-date')?.value || '';
+      const toDate = document.getElementById('filter-to-date')?.value || '';
+      const storeFilter = document.getElementById('filter-store')?.value || 'all';
+      const statusFilter = document.getElementById('filter-status')?.value || 'all';
+      const searchVal = (document.getElementById('table-search')?.value || '').toLowerCase().trim();
+
+      const rows = [];
+      let totalBillAmt = 0;
+      let totalCreditedAmt = 0;
+
+      billsList.forEach(b => {
+        if (fromDate && b.dateISO < fromDate) return;
+        if (toDate && b.dateISO > toDate) return;
+        if (storeFilter !== 'all' && b.store !== storeFilter) return;
+        if (selectedChannelFilter !== 'All') {
+          if (selectedChannelFilter === 'Take by Hand' && b.channel !== 'Take by Hand' && b.channel !== 'Wholesale') return;
+          else if (selectedChannelFilter !== 'Take by Hand' && b.channel !== selectedChannelFilter) return;
+        }
+        const st = getBillStatusInfo(b);
+        if (searchVal) {
+          const match = b.billNo.toLowerCase().includes(searchVal) || b.agent.toLowerCase().includes(searchVal) ||
+                        b.store.toLowerCase().includes(searchVal) || b.channel.toLowerCase().includes(searchVal) ||
+                        st.currentRows.some(s => s.account && s.account.toLowerCase().includes(searchVal));
+          if (!match) return;
+        }
+        const includeRow =
+          statusFilter === 'all' ||
+          (statusFilter === 'settled' && st.isFullySettled) ||
+          (statusFilter === 'partial' && st.isPartial) ||
+          (statusFilter === 'unsettled' && st.isPending);
+        if (!includeRow) return;
+
+        const validSplits = st.currentRows.filter(s => s.account && s.account.trim() !== '' && (parseFloat(s.amount) || 0) > 0);
+        const accountText = validSplits.length
+          ? (validSplits.length === 1
+              ? validSplits[0].account.trim()
+              : validSplits.map(s => `${s.account.trim()} (${Math.round(parseFloat(s.amount) || 0)})`).join(', '))
+          : 'Pending';
+
+        const billAmt = Math.round(b.totalAmount);
+        const credAmt = Math.round(st.billSettledSum);
+        totalBillAmt += billAmt;
+        totalCreditedAmt += credAmt;
+
+        rows.push({
+          slNo: rows.length + 1,
+          billNo: b.billNo,
+          agentName: b.agent || 'No Agent',
+          billAmount: billAmt,
+          creditedAmount: credAmt,
+          account: accountText
+        });
+      });
+
+      return {
+        fromDate: fromDate || 'Start',
+        toDate: toDate || 'Today',
+        branch: storeFilter === 'all' ? 'All Branches' : storeFilter,
+        rows,
+        totalBillAmt,
+        totalCreditedAmt
+      };
+    }
+
     function exportOwnerPaymentPDF() {
       if (!window.jspdf || !window.jspdf.jsPDF) {
         return alert("PDF engine is still loading. Please try again in 2 seconds.");
       }
       const d = buildOwnerReportData();
-      if (!d.totalBills) return alert("No bills found for the selected filters.");
+      const simple = getSimplePaymentRows();
+      if (!simple.rows.length) return alert("No bills found for the selected filters.");
 
       const { jsPDF } = window.jspdf;
       const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -1151,237 +1217,96 @@
 
       // Header Banner
       doc.setFillColor(92, 6, 18);
-      doc.rect(0, 0, pageW, 26, 'F');
+      doc.rect(0, 0, pageW, 24, 'F');
       doc.setFillColor(218, 165, 32);
-      doc.rect(0, 26, pageW, 1.5, 'F');
+      doc.rect(0, 24, pageW, 1.5, 'F');
 
       doc.setTextColor(239, 229, 201);
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(15);
-      doc.text('KAILASH KALAMKARI - OWNER PAYMENT REPORT', 14, 12);
+      doc.setFontSize(14);
+      doc.text('KAILASH KALAMKARI - PAYMENT DETAILS', 14, 11);
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(9.5);
-      doc.text(`Dates: ${d.fromDate} to ${d.toDate}   |   Branch: ${d.branch}   |   Total Bills: ${d.totalBills}`, 14, 20);
+      doc.setFontSize(9);
+      doc.text(`Dates: ${simple.fromDate} to ${simple.toDate}  |  Branch: ${simple.branch}  |  Total Credited: ${fmtRs(simple.totalCreditedAmt)}`, 14, 18.5);
 
-      // 4 Big Summary Cards
-      const cardY = 33;
-      const cardW = (pageW - 28 - 9) / 4;
-      const cards = [
-        { title: 'TOTAL CREDITED', val: fmtRs(d.totalReceived), sub: `${d.pct}% of ${fmtRs(d.totalSales)}`, bg: [236, 253, 245], border: [16, 185, 129], txt: [6, 95, 70] },
-        { title: 'BANK / UPI', val: fmtRs(d.bankUpiReceived), sub: 'Credited to Banks', bg: [239, 246, 255], border: [59, 130, 246], txt: [30, 64, 175] },
-        { title: 'CASH / HAND', val: fmtRs(d.cashReceived), sub: 'Cash Drawer / Hand', bg: [250, 246, 238], border: [218, 165, 32], txt: [92, 6, 18] },
-        { title: 'STILL PENDING', val: fmtRs(d.pendingAmount), sub: `${d.pendingCount + d.partialCount} Bills Due`, bg: [255, 241, 242], border: [244, 63, 94], txt: [159, 18, 57] }
-      ];
-      cards.forEach((c, idx) => {
-        const x = 14 + idx * (cardW + 3);
-        doc.setFillColor(...c.bg);
-        doc.setDrawColor(...c.border);
-        doc.roundedRect(x, cardY, cardW, 22, 2, 2, 'FD');
-        doc.setFontSize(7.5);
-        doc.setFont('helvetica', 'bold');
-        doc.setTextColor(100, 100, 100);
-        doc.text(c.title, x + 3, cardY + 6);
-        doc.setFontSize(10.5);
-        doc.setTextColor(...c.txt);
-        doc.text(c.val, x + 3, cardY + 13.5);
-        doc.setFontSize(7);
-        doc.setFont('helvetica', 'normal');
-        doc.setTextColor(80, 80, 80);
-        doc.text(c.sub, x + 3, cardY + 19);
-      });
-
-      let nextY = 62;
-
-      // Section 1: Where Money Got Credited (Bank / Cash Summary)
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(11);
-      doc.setTextColor(92, 6, 18);
-      doc.text('1. How Much Got Credited (By Bank / Cash Account)', 14, nextY);
-
-      const bankBody = d.bankList.length
-        ? d.bankList.map(b => [b.name, String(b.bills), fmtRs(b.amount)])
-        : [['No payments credited yet for these filters', '0', 'Rs. 0']];
-      if (d.bankList.length) {
-        bankBody.push(['TOTAL CREDITED', String(d.settledCount + d.partialCount), fmtRs(d.totalReceived)]);
-      }
+      const body = simple.rows.map(r => [
+        String(r.slNo),
+        r.billNo,
+        r.agentName,
+        fmtRs(r.billAmount),
+        fmtRs(r.creditedAmount),
+        r.account
+      ]);
+      body.push(['', 'TOTAL', `${simple.rows.length} Bills`, fmtRs(simple.totalBillAmt), fmtRs(simple.totalCreditedAmt), '']);
 
       doc.autoTable({
-        startY: nextY + 3,
-        head: [['Bank / Cash Account', 'Bills Count', 'Credited Amount']],
-        body: bankBody,
+        startY: 30,
+        head: [['SL.NO', 'BILL NO', 'AGENT NAME', 'BILL AMOUNT', 'AMOUNT CREDITED', 'IN WHICH ACCOUNT']],
+        body,
         theme: 'grid',
-        headStyles: { fillColor: [92, 6, 18], textColor: [239, 229, 201], fontSize: 9 },
-        bodyStyles: { fontSize: 9, textColor: [40, 40, 40] },
-        columnStyles: { 1: { halign: 'center' }, 2: { halign: 'right', fontStyle: 'bold' } },
-        margin: { left: 14, right: 14 }
+        headStyles: { fillColor: [92, 6, 18], textColor: [239, 229, 201], fontSize: 8 },
+        bodyStyles: { fontSize: 8, textColor: [30, 30, 30] },
+        columnStyles: {
+          0: { halign: 'center', cellWidth: 14 },
+          3: { halign: 'right' },
+          4: { halign: 'right', fontStyle: 'bold' }
+        },
+        margin: { left: 10, right: 10 }
       });
-      nextY = doc.lastAutoTable.finalY + 8;
 
-      // Section 2: Shop-Wise Bill Payments (Just like Shop WhatsApp Groups)
-      const shops = Object.entries(d.shopGroups);
-      if (shops.length) {
-        if (nextY > 240) { doc.addPage(); nextY = 16; }
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(11);
-        doc.setTextColor(92, 6, 18);
-        doc.text('2. Shop Payments (Grouped by Shop / Branch)', 14, nextY);
-        nextY += 5;
+      doc.save(`Kailash_Payment_Details_${formatToYYYYMMDD(new Date())}.pdf`);
+    }
 
-        shops.forEach(([branchName, g]) => {
-          if (nextY > 245) { doc.addPage(); nextY = 16; }
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(9.5);
-          doc.setTextColor(6, 95, 70);
-          doc.text(`${branchName}  —  Credited: ${fmtRs(g.credited)}   |   Pending: ${fmtRs(g.pending)}   (${g.totalBills} Bills)`, 14, nextY);
-
-          const rows = g.bills.length
-            ? g.bills.map(r => [r.date, r.billNo, r.staff, fmtRs(r.billTotal), r.paidTo, r.status])
-            : [['-', 'No bills match current status filter', '-', '-', '-', '-']];
-
-          doc.autoTable({
-            startY: nextY + 2,
-            head: [['Date', 'Bill No', 'Staff', 'Bill Amt', 'Credited To (Bank / Cash)', 'Status']],
-            body: rows,
-            theme: 'striped',
-            headStyles: { fillColor: [180, 83, 9], textColor: [255, 255, 255], fontSize: 8 },
-            bodyStyles: { fontSize: 7.5 },
-            columnStyles: { 3: { halign: 'right', fontStyle: 'bold' } },
-            margin: { left: 14, right: 14 }
-          });
-          nextY = doc.lastAutoTable.finalY + 7;
+    function makeMobileSheet(aoa, minWidths = []) {
+      const ws = XLSX.utils.aoa_to_sheet(aoa);
+      const colWidths = [];
+      aoa.forEach(row => {
+        row.forEach((cell, idx) => {
+          const len = String(cell ?? '').length + 3;
+          colWidths[idx] = Math.max(colWidths[idx] || minWidths[idx] || 10, Math.min(len, 42));
         });
-      }
-
-      // Section 3: Online Shopping Payments (Grouped by SM Person, just like SM WhatsApp Group)
-      const sms = Object.entries(d.onlineSmGroups).sort((a, b) => b[1].credited - a[1].credited);
-      if (sms.length) {
-        if (nextY > 240) { doc.addPage(); nextY = 16; }
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(11);
-        doc.setTextColor(30, 64, 175);
-        doc.text('3. Online Shopping Payments (Grouped by SM Person)', 14, nextY);
-        nextY += 5;
-
-        // Summary table of all SM persons first
-        doc.autoTable({
-          startY: nextY,
-          head: [['SM Person (Online)', 'Bills', 'Total Sales', 'Credited', 'Pending']],
-          body: sms.map(([sm, g]) => [sm, String(g.totalBills), fmtRs(g.sales), fmtRs(g.credited), fmtRs(g.pending)]),
-          theme: 'grid',
-          headStyles: { fillColor: [30, 64, 175], textColor: [255, 255, 255], fontSize: 8.5 },
-          bodyStyles: { fontSize: 8.5 },
-          columnStyles: { 1: { halign: 'center' }, 2: { halign: 'right' }, 3: { halign: 'right', fontStyle: 'bold' }, 4: { halign: 'right' } },
-          margin: { left: 14, right: 14 }
-        });
-        nextY = doc.lastAutoTable.finalY + 6;
-
-        // Detailed bills per SM person
-        sms.forEach(([smName, g]) => {
-          if (!g.bills.length) return;
-          if (nextY > 245) { doc.addPage(); nextY = 16; }
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(9.5);
-          doc.setTextColor(30, 64, 175);
-          doc.text(`SM: ${smName}  —  Credited: ${fmtRs(g.credited)}   |   Pending: ${fmtRs(g.pending)}`, 14, nextY);
-
-          doc.autoTable({
-            startY: nextY + 2,
-            head: [['Date', 'Bill No', 'Branch', 'Bill Amt', 'Credited To (Bank / Cash)', 'Status']],
-            body: g.bills.map(r => [r.date, r.billNo, r.branch, fmtRs(r.billTotal), r.paidTo, r.status]),
-            theme: 'striped',
-            headStyles: { fillColor: [37, 99, 235], textColor: [255, 255, 255], fontSize: 8 },
-            bodyStyles: { fontSize: 7.5 },
-            columnStyles: { 3: { halign: 'right', fontStyle: 'bold' } },
-            margin: { left: 14, right: 14 }
-          });
-          nextY = doc.lastAutoTable.finalY + 7;
-        });
-      }
-
-      doc.save(`Kailash_Owner_Payment_Report_${formatToYYYYMMDD(new Date())}.pdf`);
+      });
+      ws['!cols'] = colWidths.map(w => ({ wch: w }));
+      return ws;
     }
 
     function exportBankStatementExcel() {
       if (typeof XLSX === 'undefined') return alert("Excel engine loading.");
+      const simple = getSimplePaymentRows();
       const d = buildOwnerReportData();
-      if (!d.totalBills) return alert("No transactions to export.");
+      if (!simple.rows.length) return alert("No transactions to export.");
 
       const wb = XLSX.utils.book_new();
 
-      // Sheet 1: Owner Summary
-      const summarySheetData = [
-        { "Item": "Report Period", "Details": `${d.fromDate} to ${d.toDate}` },
-        { "Item": "Branch", "Details": d.branch },
-        { "Item": "Total Bills", "Details": d.totalBills },
-        { "Item": "Total Sales (Rs.)", "Details": d.totalSales },
-        { "Item": "Total Credited (Rs.)", "Details": d.totalReceived },
-        { "Item": "Bank / UPI Credited (Rs.)", "Details": d.bankUpiReceived },
-        { "Item": "Cash / Hand Credited (Rs.)", "Details": d.cashReceived },
-        { "Item": "Still Pending (Rs.)", "Details": d.pendingAmount },
-        { "Item": "Collection %", "Details": `${d.pct}%` },
-        { "Item": "", "Details": "" },
-        { "Item": "--- CREDITED BY BANK / CASH ---", "Details": "" },
-        ...d.bankList.map(b => ({ "Item": `${b.name} (${b.bills} Bills)`, "Details": b.amount })),
-        { "Item": "", "Details": "" },
-        { "Item": "--- SHOP GROUPS (CREDITED) ---", "Details": "" },
-        ...Object.entries(d.shopGroups).map(([br, g]) => ({ "Item": `${br} (${g.totalBills} Bills)`, "Details": Math.round(g.credited) })),
-        { "Item": "", "Details": "" },
-        { "Item": "--- ONLINE SM PERSONS (CREDITED) ---", "Details": "" },
-        ...Object.entries(d.onlineSmGroups).map(([sm, g]) => ({ "Item": `${sm} (${g.totalBills} Bills)`, "Details": Math.round(g.credited) }))
+      // Sheet 1: Exact Simple 6-Column Format requested by Owner
+      const paymentsAoa = [
+        ["SL.NO", "BILL NO", "AGENT NAME", "BILL AMOUNT", "AMOUNT CREDITED", "IN WHICH ACCOUNT"],
+        ...simple.rows.map(r => [
+          r.slNo,
+          r.billNo,
+          r.agentName,
+          r.billAmount,
+          r.creditedAmount,
+          r.account
+        ]),
+        ["", "TOTAL", `${simple.rows.length} Bills`, simple.totalBillAmt, simple.totalCreditedAmt, ""]
       ];
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summarySheetData), "Owner Summary");
+      XLSX.utils.book_append_sheet(wb, makeMobileSheet(paymentsAoa, [8, 14, 20, 14, 16, 26]), "Payments");
 
-      // Sheet 2: Shop Payments (By Branch)
-      const shopSheet = [];
-      Object.entries(d.shopGroups).forEach(([, g]) => {
-        g.bills.forEach(r => shopSheet.push({
-          "Shop / Branch": r.branch,
-          "Date": r.date,
-          "Bill No": r.billNo,
-          "Staff": r.staff,
-          "Bill Amount (Rs.)": r.billTotal,
-          "Credited To (Bank / Cash)": r.paidTo,
-          "Credited Amount (Rs.)": r.paidAmount,
-          "Pending (Rs.)": r.balanceDue,
-          "Status": r.status
-        }));
-      });
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(shopSheet.length ? shopSheet : [{ "Message": "No shop bills match filter." }]), "Shop Payments");
+      // Sheet 2: Quick Account Summary
+      const summaryAoa = [
+        ["SUMMARY", "AMOUNT"],
+        ["Dates", `${simple.fromDate} to ${simple.toDate}`],
+        ["Total Bill Amount", simple.totalBillAmt],
+        ["Total Amount Credited", simple.totalCreditedAmt],
+        ["Pending Amount", Math.max(0, simple.totalBillAmt - simple.totalCreditedAmt)],
+        ["", ""],
+        ["ACCOUNT NAME", "TOTAL CREDITED"],
+        ...(d.bankList.length ? d.bankList.map(b => [b.name, b.amount]) : [["No payments credited yet", 0]])
+      ];
+      XLSX.utils.book_append_sheet(wb, makeMobileSheet(summaryAoa, [24, 18]), "Account Summary");
 
-      // Sheet 3: Online Shopping (By SM Person)
-      const onlineSheet = [];
-      Object.entries(d.onlineSmGroups).sort((a, b) => a[0].localeCompare(b[0])).forEach(([, g]) => {
-        g.bills.forEach(r => onlineSheet.push({
-          "SM Person": r.staff,
-          "Date": r.date,
-          "Bill No": r.billNo,
-          "Branch": r.branch,
-          "Bill Amount (Rs.)": r.billTotal,
-          "Credited To (Bank / Cash)": r.paidTo,
-          "Credited Amount (Rs.)": r.paidAmount,
-          "Pending (Rs.)": r.balanceDue,
-          "Status": r.status
-        }));
-      });
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(onlineSheet.length ? onlineSheet : [{ "Message": "No online bills match filter." }]), "Online By SM");
-
-      // Sheet 4: Pending Bills Only
-      const pendingSheet = d.pendingRows.length
-        ? d.pendingRows.map(r => ({
-            "Type": r.channel,
-            "Branch": r.branch,
-            "Staff / SM": r.staff,
-            "Date": r.date,
-            "Bill No": r.billNo,
-            "Bill Total (Rs.)": r.billTotal,
-            "Credited So Far (Rs.)": r.paidAmount,
-            "Pending Due (Rs.)": r.balanceDue,
-            "Status": r.status
-          }))
-        : [{ "Message": "All bills are credited!" }];
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(pendingSheet), "Pending Bills");
-
-      XLSX.writeFile(wb, `Kailash_Owner_Payments_${formatToYYYYMMDD(new Date())}.xlsx`);
+      XLSX.writeFile(wb, `Kailash_Simple_Payments_${formatToYYYYMMDD(new Date())}.xlsx`);
     }
   </script>
 </body>
