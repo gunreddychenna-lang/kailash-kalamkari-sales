@@ -19,6 +19,9 @@
   
   <!-- SheetJS for Instant Excel Export -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <!-- jsPDF + AutoTable for Owner-Friendly Mobile PDF Export -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
 
   <link rel="stylesheet" href="/static/styles.css">
 </head>
@@ -85,9 +88,14 @@
           <span>Reset All to Pending</span>
         </button>
         
-        <button onclick="exportBankStatementExcel()" class="bg-emerald-700 hover:bg-emerald-800 text-white font-black text-xs px-3.5 py-2 rounded-xl transition-all shadow-md font-traditional flex items-center gap-1.5 border border-emerald-500 active:scale-95 duration-100" title="Download Excel Bank Reconciliation">
+        <button onclick="exportOwnerPaymentPDF()" class="bg-[#EFE5C9] hover:bg-[#E5D5B0] text-[#5C0612] font-black text-xs px-3.5 py-2 rounded-xl transition-all shadow-md font-traditional flex items-center gap-1.5 border border-[#DAA520] active:scale-95 duration-100" title="Download Simple Owner-Friendly Payment Report (PDF)">
+          <i class="fa-solid fa-file-pdf text-rose-700 text-xs"></i>
+          <span>Owner PDF</span>
+        </button>
+
+        <button onclick="exportBankStatementExcel()" class="bg-emerald-700 hover:bg-emerald-800 text-white font-black text-xs px-3.5 py-2 rounded-xl transition-all shadow-md font-traditional flex items-center gap-1.5 border border-emerald-500 active:scale-95 duration-100" title="Download Owner-Friendly Excel Report">
           <i class="fa-solid fa-file-excel text-emerald-300 text-xs"></i>
-          <span>Excel</span>
+          <span>Owner Excel</span>
         </button>
 
         <button onclick="fetchSupabaseData()" class="bg-white/10 hover:bg-white/20 text-[#EFE5C9] font-bold text-xs px-3 py-2 rounded-xl border border-white/20 transition-all flex items-center gap-1.5 active:scale-95" title="Refresh Live Records">
@@ -854,23 +862,338 @@
       } catch (err) { alert("Error saving bank: " + err.message); }
     }
 
+    function fmtRs(num) {
+      return `Rs. ${Math.round(num || 0).toLocaleString('en-IN')}`;
+    }
+
+    function buildOwnerReportData() {
+      const fromDate = document.getElementById('filter-from-date')?.value || '';
+      const toDate = document.getElementById('filter-to-date')?.value || '';
+      const storeFilter = document.getElementById('filter-store')?.value || 'all';
+      const statusFilter = document.getElementById('filter-status')?.value || 'all';
+      const searchVal = (document.getElementById('table-search')?.value || '').toLowerCase().trim();
+
+      const scopeBills = billsList.filter(b => {
+        if (fromDate && b.dateISO < fromDate) return false;
+        if (toDate && b.dateISO > toDate) return false;
+        if (storeFilter !== 'all' && b.store !== storeFilter) return false;
+        if (selectedChannelFilter !== 'All') {
+          if (selectedChannelFilter === 'Take by Hand' && b.channel !== 'Take by Hand' && b.channel !== 'Wholesale') return false;
+          else if (selectedChannelFilter !== 'Take by Hand' && b.channel !== selectedChannelFilter) return false;
+        }
+        if (searchVal) {
+          const st = getBillStatusInfo(b);
+          const match = b.billNo.toLowerCase().includes(searchVal) || b.agent.toLowerCase().includes(searchVal) ||
+                        b.store.toLowerCase().includes(searchVal) || b.channel.toLowerCase().includes(searchVal) ||
+                        st.currentRows.some(s => s.account && s.account.toLowerCase().includes(searchVal));
+          if (!match) return false;
+        }
+        return true;
+      });
+
+      let totalSales = 0, totalReceived = 0, settledCount = 0, partialCount = 0, pendingCount = 0;
+      const bankTotals = {};
+      const channelTotals = {
+        'Offline (Showroom)': { bills: 0, amount: 0 },
+        'Online': { bills: 0, amount: 0 },
+        'Take by Hand (WS)': { bills: 0, amount: 0 }
+      };
+      const pendingRows = [];
+      const detailRows = [];
+
+      scopeBills.forEach(b => {
+        const st = getBillStatusInfo(b);
+        totalSales += b.totalAmount;
+        totalReceived += st.billSettledSum;
+        if (st.isFullySettled) settledCount++;
+        else if (st.isPartial) partialCount++;
+        else pendingCount++;
+
+        const chKey = b.channel === 'Online' ? 'Online' : ((b.channel === 'Take by Hand' || b.channel === 'Wholesale') ? 'Take by Hand (WS)' : 'Offline (Showroom)');
+        channelTotals[chKey].bills++;
+        channelTotals[chKey].amount += b.totalAmount;
+
+        const validSplits = st.currentRows.filter(s => s.account && s.account.trim() !== '' && (parseFloat(s.amount) || 0) > 0);
+        validSplits.forEach(s => {
+          const acc = s.account.trim();
+          if (!bankTotals[acc]) bankTotals[acc] = { bills: new Set(), amount: 0 };
+          bankTotals[acc].bills.add(b.invoiceUid);
+          bankTotals[acc].amount += (parseFloat(s.amount) || 0);
+        });
+
+        const balanceDue = Math.max(0, Math.round(b.totalAmount - st.billSettledSum));
+        const statusLabel = st.isFullySettled ? 'Full Paid' : (st.isPartial ? 'Partial Paid' : 'Pending');
+        const bankSummaryText = validSplits.length
+          ? validSplits.map(s => `${s.account.trim()} (${fmtRs(parseFloat(s.amount) || 0)})`).join(', ')
+          : 'Not Entered Yet';
+
+        if (!st.isFullySettled) {
+          pendingRows.push({
+            date: b.dateISO,
+            billNo: b.billNo,
+            branch: b.store,
+            channel: chKey,
+            staff: b.agent,
+            billTotal: Math.round(b.totalAmount),
+            paid: Math.round(st.billSettledSum),
+            balanceDue,
+            status: statusLabel
+          });
+        }
+
+        // Apply active status tab filter for the Detail section
+        const includeInDetail =
+          statusFilter === 'all' ||
+          (statusFilter === 'settled' && st.isFullySettled) ||
+          (statusFilter === 'partial' && st.isPartial) ||
+          (statusFilter === 'unsettled' && st.isPending);
+
+        if (includeInDetail) {
+          detailRows.push({
+            date: b.dateISO,
+            billNo: b.billNo,
+            channel: chKey,
+            branch: b.store,
+            staff: b.agent,
+            billTotal: Math.round(b.totalAmount),
+            paidTo: bankSummaryText,
+            paidAmount: Math.round(st.billSettledSum),
+            balanceDue,
+            status: statusLabel
+          });
+        }
+      });
+
+      const bankList = Object.entries(bankTotals)
+        .map(([name, info]) => ({ name, bills: info.bills.size, amount: Math.round(info.amount) }))
+        .sort((a, b) => b.amount - a.amount);
+
+      const pendingAmount = Math.max(0, Math.round(totalSales - totalReceived));
+      const pct = totalSales > 0 ? Math.round((totalReceived / totalSales) * 100) : 0;
+
+      return {
+        fromDate: fromDate || 'Start',
+        toDate: toDate || 'Today',
+        branch: storeFilter === 'all' ? 'All Branches' : storeFilter,
+        channel: selectedChannelFilter === 'All' ? 'All Channels' : selectedChannelFilter,
+        statusFilter,
+        totalBills: scopeBills.length,
+        totalSales: Math.round(totalSales),
+        totalReceived: Math.round(totalReceived),
+        pendingAmount,
+        pct,
+        settledCount,
+        partialCount,
+        pendingCount,
+        bankList,
+        channelTotals,
+        pendingRows,
+        detailRows
+      };
+    }
+
+    function exportOwnerPaymentPDF() {
+      if (!window.jspdf || !window.jspdf.jsPDF) {
+        return alert("PDF engine is still loading. Please try again in 2 seconds.");
+      }
+      const d = buildOwnerReportData();
+      if (!d.totalBills) return alert("No bills found for the selected filters.");
+
+      const { jsPDF } = window.jspdf;
+      const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+      const pageW = doc.internal.pageSize.getWidth();
+
+      // Header Banner
+      doc.setFillColor(92, 6, 18); // #5C0612 Maroon
+      doc.rect(0, 0, pageW, 26, 'F');
+      doc.setFillColor(218, 165, 32); // #DAA520 Gold line
+      doc.rect(0, 26, pageW, 1.5, 'F');
+
+      doc.setTextColor(239, 229, 201);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(16);
+      doc.text('KAILASH KALAMKARI - PAYMENT SUMMARY', 14, 12);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9.5);
+      doc.text(`Dates: ${d.fromDate} to ${d.toDate}   |   Branch: ${d.branch}   |   Channel: ${d.channel}`, 14, 20);
+
+      // 4 Big Summary Cards (Easy for Owner to read on mobile)
+      const cardY = 33;
+      const cardW = (pageW - 28 - 9) / 4;
+      const cards = [
+        { title: 'TOTAL SALES', val: fmtRs(d.totalSales), sub: `${d.totalBills} Bills`, bg: [250, 246, 238], border: [218, 165, 32], txt: [92, 6, 18] },
+        { title: 'MONEY RECEIVED', val: fmtRs(d.totalReceived), sub: `${d.pct}% Collected`, bg: [236, 253, 245], border: [16, 185, 129], txt: [6, 95, 70] },
+        { title: 'STILL PENDING', val: fmtRs(d.pendingAmount), sub: `${d.pendingCount + d.partialCount} Bills Due`, bg: [255, 241, 242], border: [244, 63, 94], txt: [159, 18, 57] },
+        { title: 'BILL STATUS', val: `${d.settledCount} Paid`, sub: `${d.partialCount} Partial | ${d.pendingCount} Pending`, bg: [239, 246, 255], border: [59, 130, 246], txt: [30, 64, 175] }
+      ];
+      cards.forEach((c, idx) => {
+        const x = 14 + idx * (cardW + 3);
+        doc.setFillColor(...c.bg);
+        doc.setDrawColor(...c.border);
+        doc.roundedRect(x, cardY, cardW, 22, 2, 2, 'FD');
+        doc.setFontSize(7.5);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(100, 100, 100);
+        doc.text(c.title, x + 3, cardY + 6);
+        doc.setFontSize(11);
+        doc.setTextColor(...c.txt);
+        doc.text(c.val, x + 3, cardY + 13.5);
+        doc.setFontSize(7.5);
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(80, 80, 80);
+        doc.text(c.sub, x + 3, cardY + 19);
+      });
+
+      let nextY = 62;
+
+      // Section 1: Where Money Went (Bank & Cash Summary)
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.setTextColor(92, 6, 18);
+      doc.text('1. Money Received by Bank / Cash Account', 14, nextY);
+
+      const bankBody = d.bankList.length
+        ? d.bankList.map(b => [b.name, String(b.bills), fmtRs(b.amount)])
+        : [['No bank payments recorded yet for these filters', '0', 'Rs. 0']];
+      if (d.bankList.length) {
+        bankBody.push(['TOTAL RECEIVED', String(d.settledCount + d.partialCount), fmtRs(d.totalReceived)]);
+      }
+
+      doc.autoTable({
+        startY: nextY + 3,
+        head: [['Bank / Cash Account', 'Bills Count', 'Amount Received']],
+        body: bankBody,
+        theme: 'grid',
+        headStyles: { fillColor: [92, 6, 18], textColor: [239, 229, 201], fontSize: 9 },
+        bodyStyles: { fontSize: 9, textColor: [40, 40, 40] },
+        columnStyles: { 1: { halign: 'center' }, 2: { halign: 'right', fontStyle: 'bold' } },
+        margin: { left: 14, right: 14 }
+      });
+
+      nextY = doc.lastAutoTable.finalY + 8;
+
+      // Section 2: Sales by Channel
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.setTextColor(92, 6, 18);
+      doc.text('2. Sales Breakdown by Type', 14, nextY);
+
+      const chBody = Object.entries(d.channelTotals).map(([name, info]) => [name, String(info.bills), fmtRs(info.amount)]);
+      doc.autoTable({
+        startY: nextY + 3,
+        head: [['Sales Type', 'No. of Bills', 'Total Sales']],
+        body: chBody,
+        theme: 'grid',
+        headStyles: { fillColor: [92, 6, 18], textColor: [239, 229, 201], fontSize: 9 },
+        bodyStyles: { fontSize: 9 },
+        columnStyles: { 1: { halign: 'center' }, 2: { halign: 'right', fontStyle: 'bold' } },
+        margin: { left: 14, right: 14 }
+      });
+
+      nextY = doc.lastAutoTable.finalY + 8;
+
+      // Section 3: Pending Bills (Action Needed)
+      if (d.pendingRows.length > 0) {
+        if (nextY > 245) { doc.addPage(); nextY = 16; }
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(11);
+        doc.setTextColor(159, 18, 57);
+        doc.text(`3. Pending / Unpaid Bills (${d.pendingRows.length} Bills - Balance: ${fmtRs(d.pendingAmount)})`, 14, nextY);
+
+        doc.autoTable({
+          startY: nextY + 3,
+          head: [['Date', 'Bill No', 'Branch', 'Staff', 'Bill Total', 'Paid', 'Balance Due']],
+          body: d.pendingRows.map(r => [r.date, r.billNo, r.branch, r.staff, fmtRs(r.billTotal), fmtRs(r.paid), fmtRs(r.balanceDue)]),
+          theme: 'striped',
+          headStyles: { fillColor: [159, 18, 57], textColor: [255, 255, 255], fontSize: 8 },
+          bodyStyles: { fontSize: 8 },
+          columnStyles: { 4: { halign: 'right' }, 5: { halign: 'right' }, 6: { halign: 'right', fontStyle: 'bold' } },
+          margin: { left: 14, right: 14 }
+        });
+        nextY = doc.lastAutoTable.finalY + 8;
+      }
+
+      // Section 4: Matching Bill Details
+      if (d.detailRows.length > 0) {
+        if (nextY > 245) { doc.addPage(); nextY = 16; }
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(11);
+        doc.setTextColor(92, 6, 18);
+        doc.text(`4. Payment Details (${d.detailRows.length} Bills)`, 14, nextY);
+
+        doc.autoTable({
+          startY: nextY + 3,
+          head: [['Date', 'Bill No', 'Branch', 'Paid To (Bank / Cash)', 'Paid Amount', 'Status']],
+          body: d.detailRows.map(r => [r.date, r.billNo, r.branch, r.paidTo, fmtRs(r.paidAmount), r.status]),
+          theme: 'striped',
+          headStyles: { fillColor: [92, 6, 18], textColor: [239, 229, 201], fontSize: 8 },
+          bodyStyles: { fontSize: 7.5 },
+          columnStyles: { 4: { halign: 'right', fontStyle: 'bold' } },
+          margin: { left: 14, right: 14 }
+        });
+      }
+
+      doc.save(`Kailash_Owner_Payment_Report_${formatToYYYYMMDD(new Date())}.pdf`);
+    }
+
     function exportBankStatementExcel() {
       if (typeof XLSX === 'undefined') return alert("Excel engine loading.");
-      const exportRows = [];
-      billsList.forEach(b => {
-        if (selectedChannelFilter !== 'All' && b.channel !== selectedChannelFilter) return;
-        const splits = b.settlements?.length ? b.settlements : [{ account: "Not Defined", amount: Math.round(b.totalAmount) }];
-        splits.forEach((s, idx) => exportRows.push({
-          "Bill Date": b.dateISO, "Bill No": splits.length > 1 ? `${b.billNo} (Split ${idx + 1})` : b.billNo,
-          "Sales Channel": b.channel, "Store / Branch": b.store, "Sales Staff": b.agent,
-          "Credited Bank Account": s.account || "Not Defined", "Credited Amount (₹)": parseFloat(s.amount) || 0,
-          "Total Bill Value (₹)": Math.round(b.totalAmount), "Payment Status": (s.account && s.account !== "Not Defined") ? "Credited in Bank" : "Pending"
-        }));
-      });
-      if (!exportRows.length) return alert("No transactions to export.");
+      const d = buildOwnerReportData();
+      if (!d.totalBills) return alert("No transactions to export.");
+
       const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(exportRows), "Bank Settlements");
-      XLSX.writeFile(wb, `Kailash_Bank_Settlements_${selectedChannelFilter}_${formatToYYYYMMDD(new Date())}.xlsx`);
+
+      // Sheet 1: Owner Summary (Simple, plain English)
+      const summarySheetData = [
+        { "Item": "Report Period", "Details": `${d.fromDate} to ${d.toDate}` },
+        { "Item": "Branch", "Details": d.branch },
+        { "Item": "Sales Channel", "Details": d.channel },
+        { "Item": "Total Sales Bills", "Details": d.totalBills },
+        { "Item": "Total Sales Amount (Rs.)", "Details": d.totalSales },
+        { "Item": "Money Received in Banks / Cash (Rs.)", "Details": d.totalReceived },
+        { "Item": "Money Still Pending (Rs.)", "Details": d.pendingAmount },
+        { "Item": "Collection Percentage", "Details": `${d.pct}%` },
+        { "Item": "", "Details": "" },
+        { "Item": "--- MONEY BY BANK / CASH ACCOUNT ---", "Details": "" },
+        ...d.bankList.map(b => ({ "Item": `${b.name} (${b.bills} Bills)`, "Details": b.amount })),
+        { "Item": "", "Details": "" },
+        { "Item": "--- SALES BY CHANNEL ---", "Details": "" },
+        ...Object.entries(d.channelTotals).map(([name, info]) => ({ "Item": `${name} (${info.bills} Bills)`, "Details": Math.round(info.amount) }))
+      ];
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summarySheetData), "Owner Summary");
+
+      // Sheet 2: Pending Bills Only
+      const pendingSheet = d.pendingRows.length
+        ? d.pendingRows.map(r => ({
+            "Date": r.date,
+            "Bill No": r.billNo,
+            "Branch": r.branch,
+            "Sales Type": r.channel,
+            "Staff": r.staff,
+            "Bill Total (Rs.)": r.billTotal,
+            "Paid So Far (Rs.)": r.paid,
+            "Balance Due (Rs.)": r.balanceDue,
+            "Status": r.status
+          }))
+        : [{ "Message": "All bills are fully paid for these filters!" }];
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(pendingSheet), "Pending Bills");
+
+      // Sheet 3: Full Payment Details
+      const detailsSheet = d.detailRows.map(r => ({
+        "Date": r.date,
+        "Bill No": r.billNo,
+        "Sales Type": r.channel,
+        "Branch": r.branch,
+        "Staff": r.staff,
+        "Bill Total (Rs.)": r.billTotal,
+        "Paid To (Bank / Cash)": r.paidTo,
+        "Amount Paid (Rs.)": r.paidAmount,
+        "Balance Left (Rs.)": r.balanceDue,
+        "Status": r.status
+      }));
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(detailsSheet.length ? detailsSheet : [{ "Message": "No rows match current status filter." }]), "Payment Details");
+
+      XLSX.writeFile(wb, `Kailash_Owner_Payments_${formatToYYYYMMDD(new Date())}.xlsx`);
     }
   </script>
 </body>
