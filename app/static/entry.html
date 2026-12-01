@@ -88,6 +88,11 @@
           <span>Reset All to Pending</span>
         </button>
         
+        <button onclick="copyOwnerWhatsAppSummary()" class="bg-[#25D366] hover:bg-[#1EBE5D] text-white font-black text-xs px-3.5 py-2 rounded-xl transition-all shadow-md font-traditional flex items-center gap-1.5 border border-emerald-400 active:scale-95 duration-100" title="Copy Simple Payment Summary to Paste in Owner WhatsApp">
+          <i class="fa-brands fa-whatsapp text-sm"></i>
+          <span>WhatsApp Copy</span>
+        </button>
+
         <button onclick="exportOwnerPaymentPDF()" class="bg-[#EFE5C9] hover:bg-[#E5D5B0] text-[#5C0612] font-black text-xs px-3.5 py-2 rounded-xl transition-all shadow-md font-traditional flex items-center gap-1.5 border border-[#DAA520] active:scale-95 duration-100" title="Download Simple Owner-Friendly Payment Report (PDF)">
           <i class="fa-solid fa-file-pdf text-rose-700 text-xs"></i>
           <span>Owner PDF</span>
@@ -891,15 +896,12 @@
         return true;
       });
 
-      let totalSales = 0, totalReceived = 0, settledCount = 0, partialCount = 0, pendingCount = 0;
+      let totalSales = 0, totalReceived = 0, cashReceived = 0, bankUpiReceived = 0;
+      let settledCount = 0, partialCount = 0, pendingCount = 0;
       const bankTotals = {};
-      const channelTotals = {
-        'Offline (Showroom)': { bills: 0, amount: 0 },
-        'Online': { bills: 0, amount: 0 },
-        'Take by Hand (WS)': { bills: 0, amount: 0 }
-      };
+      const shopGroups = {};   // Branch -> { credited, pending, sales, bills: [] }
+      const onlineSmGroups = {}; // SM Person -> { credited, pending, sales, bills: [] }
       const pendingRows = [];
-      const detailRows = [];
 
       scopeBills.forEach(b => {
         const st = getBillStatusInfo(b);
@@ -910,57 +912,60 @@
         else pendingCount++;
 
         const chKey = b.channel === 'Online' ? 'Online' : ((b.channel === 'Take by Hand' || b.channel === 'Wholesale') ? 'Take by Hand (WS)' : 'Offline (Showroom)');
-        channelTotals[chKey].bills++;
-        channelTotals[chKey].amount += b.totalAmount;
-
         const validSplits = st.currentRows.filter(s => s.account && s.account.trim() !== '' && (parseFloat(s.amount) || 0) > 0);
         validSplits.forEach(s => {
           const acc = s.account.trim();
+          const amt = parseFloat(s.amount) || 0;
           if (!bankTotals[acc]) bankTotals[acc] = { bills: new Set(), amount: 0 };
           bankTotals[acc].bills.add(b.invoiceUid);
-          bankTotals[acc].amount += (parseFloat(s.amount) || 0);
+          bankTotals[acc].amount += amt;
+          if (acc.toLowerCase().includes('cash') || acc.toLowerCase().includes('hand')) cashReceived += amt;
+          else bankUpiReceived += amt;
         });
 
         const balanceDue = Math.max(0, Math.round(b.totalAmount - st.billSettledSum));
-        const statusLabel = st.isFullySettled ? 'Full Paid' : (st.isPartial ? 'Partial Paid' : 'Pending');
+        const statusLabel = st.isFullySettled ? 'Credited' : (st.isPartial ? 'Partial' : 'Pending');
         const bankSummaryText = validSplits.length
           ? validSplits.map(s => `${s.account.trim()} (${fmtRs(parseFloat(s.amount) || 0)})`).join(', ')
           : 'Not Entered Yet';
 
-        if (!st.isFullySettled) {
-          pendingRows.push({
-            date: b.dateISO,
-            billNo: b.billNo,
-            branch: b.store,
-            channel: chKey,
-            staff: b.agent,
-            billTotal: Math.round(b.totalAmount),
-            paid: Math.round(st.billSettledSum),
-            balanceDue,
-            status: statusLabel
-          });
-        }
-
-        // Apply active status tab filter for the Detail section
-        const includeInDetail =
+        const includeRow =
           statusFilter === 'all' ||
           (statusFilter === 'settled' && st.isFullySettled) ||
           (statusFilter === 'partial' && st.isPartial) ||
           (statusFilter === 'unsettled' && st.isPending);
 
-        if (includeInDetail) {
-          detailRows.push({
-            date: b.dateISO,
-            billNo: b.billNo,
-            channel: chKey,
-            branch: b.store,
-            staff: b.agent,
-            billTotal: Math.round(b.totalAmount),
-            paidTo: bankSummaryText,
-            paidAmount: Math.round(st.billSettledSum),
-            balanceDue,
-            status: statusLabel
-          });
+        const rowObj = {
+          date: b.dateISO,
+          billNo: b.billNo,
+          channel: chKey,
+          branch: b.store || 'Main Branch',
+          staff: b.agent || 'No Agent',
+          billTotal: Math.round(b.totalAmount),
+          paidTo: bankSummaryText,
+          paidAmount: Math.round(st.billSettledSum),
+          balanceDue,
+          status: statusLabel
+        };
+
+        if (!st.isFullySettled) pendingRows.push(rowObj);
+
+        if (b.channel === 'Online') {
+          const sm = rowObj.staff;
+          if (!onlineSmGroups[sm]) onlineSmGroups[sm] = { credited: 0, pending: 0, sales: 0, totalBills: 0, bills: [] };
+          onlineSmGroups[sm].sales += b.totalAmount;
+          onlineSmGroups[sm].credited += st.billSettledSum;
+          onlineSmGroups[sm].pending += balanceDue;
+          onlineSmGroups[sm].totalBills++;
+          if (includeRow) onlineSmGroups[sm].bills.push(rowObj);
+        } else {
+          const br = rowObj.branch;
+          if (!shopGroups[br]) shopGroups[br] = { credited: 0, pending: 0, sales: 0, totalBills: 0, bills: [] };
+          shopGroups[br].sales += b.totalAmount;
+          shopGroups[br].credited += st.billSettledSum;
+          shopGroups[br].pending += balanceDue;
+          shopGroups[br].totalBills++;
+          if (includeRow) shopGroups[br].bills.push(rowObj);
         }
       });
 
@@ -980,16 +985,62 @@
         totalBills: scopeBills.length,
         totalSales: Math.round(totalSales),
         totalReceived: Math.round(totalReceived),
+        cashReceived: Math.round(cashReceived),
+        bankUpiReceived: Math.round(bankUpiReceived),
         pendingAmount,
         pct,
         settledCount,
         partialCount,
         pendingCount,
         bankList,
-        channelTotals,
-        pendingRows,
-        detailRows
+        shopGroups,
+        onlineSmGroups,
+        pendingRows
       };
+    }
+
+    async function copyOwnerWhatsAppSummary() {
+      const d = buildOwnerReportData();
+      if (!d.totalBills) return alert("No bills found for the selected filters.");
+
+      const lines = [
+        `*KAILASH KALAMKARI - PAYMENT REPORT*`,
+        `📅 Dates: ${d.fromDate} to ${d.toDate} (${d.branch})`,
+        ``,
+        `✅ *TOTAL CREDITED: ${fmtRs(d.totalReceived)}* (${d.pct}% of ${fmtRs(d.totalSales)})`,
+        `• Bank / UPI: ${fmtRs(d.bankUpiReceived)}`,
+        `• Cash / Hand: ${fmtRs(d.cashReceived)}`,
+        `⚠️ *Still Pending: ${fmtRs(d.pendingAmount)}* (${d.pendingCount + d.partialCount} Bills)`,
+      ];
+
+      if (d.bankList.length) {
+        lines.push(``, `🏦 *CREDITED BY ACCOUNT:*`);
+        d.bankList.forEach(b => lines.push(`• ${b.name}: *${fmtRs(b.amount)}* (${b.bills} bills)`));
+      }
+
+      const shops = Object.entries(d.shopGroups);
+      if (shops.length) {
+        lines.push(``, `🏬 *SHOP GROUPS (OFFLINE / SHOWROOM):*`);
+        shops.forEach(([br, g]) => {
+          lines.push(`• *${br}*: Credited *${fmtRs(g.credited)}* | Pending ${fmtRs(g.pending)} (${g.totalBills} bills)`);
+        });
+      }
+
+      const sms = Object.entries(d.onlineSmGroups).sort((a, b) => b[1].credited - a[1].credited);
+      if (sms.length) {
+        lines.push(``, `🌐 *ONLINE SHOPPING (BY SM PERSON):*`);
+        sms.forEach(([sm, g]) => {
+          lines.push(`• *${sm}*: Credited *${fmtRs(g.credited)}* | Pending ${fmtRs(g.pending)} (${g.totalBills} bills)`);
+        });
+      }
+
+      const msg = lines.join('\n');
+      try {
+        await navigator.clipboard.writeText(msg);
+        alert("✅ WhatsApp Payment Summary copied!\n\nOpen your Owner WhatsApp group and press Paste (Ctrl+V / Long-press Paste).");
+      } catch (_) {
+        prompt("Copy this message for WhatsApp:", msg);
+      }
     }
 
     function exportOwnerPaymentPDF() {
@@ -1004,27 +1055,27 @@
       const pageW = doc.internal.pageSize.getWidth();
 
       // Header Banner
-      doc.setFillColor(92, 6, 18); // #5C0612 Maroon
+      doc.setFillColor(92, 6, 18);
       doc.rect(0, 0, pageW, 26, 'F');
-      doc.setFillColor(218, 165, 32); // #DAA520 Gold line
+      doc.setFillColor(218, 165, 32);
       doc.rect(0, 26, pageW, 1.5, 'F');
 
       doc.setTextColor(239, 229, 201);
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(16);
-      doc.text('KAILASH KALAMKARI - PAYMENT SUMMARY', 14, 12);
+      doc.setFontSize(15);
+      doc.text('KAILASH KALAMKARI - OWNER PAYMENT REPORT', 14, 12);
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(9.5);
-      doc.text(`Dates: ${d.fromDate} to ${d.toDate}   |   Branch: ${d.branch}   |   Channel: ${d.channel}`, 14, 20);
+      doc.text(`Dates: ${d.fromDate} to ${d.toDate}   |   Branch: ${d.branch}   |   Total Bills: ${d.totalBills}`, 14, 20);
 
-      // 4 Big Summary Cards (Easy for Owner to read on mobile)
+      // 4 Big Summary Cards
       const cardY = 33;
       const cardW = (pageW - 28 - 9) / 4;
       const cards = [
-        { title: 'TOTAL SALES', val: fmtRs(d.totalSales), sub: `${d.totalBills} Bills`, bg: [250, 246, 238], border: [218, 165, 32], txt: [92, 6, 18] },
-        { title: 'MONEY RECEIVED', val: fmtRs(d.totalReceived), sub: `${d.pct}% Collected`, bg: [236, 253, 245], border: [16, 185, 129], txt: [6, 95, 70] },
-        { title: 'STILL PENDING', val: fmtRs(d.pendingAmount), sub: `${d.pendingCount + d.partialCount} Bills Due`, bg: [255, 241, 242], border: [244, 63, 94], txt: [159, 18, 57] },
-        { title: 'BILL STATUS', val: `${d.settledCount} Paid`, sub: `${d.partialCount} Partial | ${d.pendingCount} Pending`, bg: [239, 246, 255], border: [59, 130, 246], txt: [30, 64, 175] }
+        { title: 'TOTAL CREDITED', val: fmtRs(d.totalReceived), sub: `${d.pct}% of ${fmtRs(d.totalSales)}`, bg: [236, 253, 245], border: [16, 185, 129], txt: [6, 95, 70] },
+        { title: 'BANK / UPI', val: fmtRs(d.bankUpiReceived), sub: 'Credited to Banks', bg: [239, 246, 255], border: [59, 130, 246], txt: [30, 64, 175] },
+        { title: 'CASH / HAND', val: fmtRs(d.cashReceived), sub: 'Cash Drawer / Hand', bg: [250, 246, 238], border: [218, 165, 32], txt: [92, 6, 18] },
+        { title: 'STILL PENDING', val: fmtRs(d.pendingAmount), sub: `${d.pendingCount + d.partialCount} Bills Due`, bg: [255, 241, 242], border: [244, 63, 94], txt: [159, 18, 57] }
       ];
       cards.forEach((c, idx) => {
         const x = 14 + idx * (cardW + 3);
@@ -1035,10 +1086,10 @@
         doc.setFont('helvetica', 'bold');
         doc.setTextColor(100, 100, 100);
         doc.text(c.title, x + 3, cardY + 6);
-        doc.setFontSize(11);
+        doc.setFontSize(10.5);
         doc.setTextColor(...c.txt);
         doc.text(c.val, x + 3, cardY + 13.5);
-        doc.setFontSize(7.5);
+        doc.setFontSize(7);
         doc.setFont('helvetica', 'normal');
         doc.setTextColor(80, 80, 80);
         doc.text(c.sub, x + 3, cardY + 19);
@@ -1046,22 +1097,22 @@
 
       let nextY = 62;
 
-      // Section 1: Where Money Went (Bank & Cash Summary)
+      // Section 1: Where Money Got Credited (Bank / Cash Summary)
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(11);
       doc.setTextColor(92, 6, 18);
-      doc.text('1. Money Received by Bank / Cash Account', 14, nextY);
+      doc.text('1. How Much Got Credited (By Bank / Cash Account)', 14, nextY);
 
       const bankBody = d.bankList.length
         ? d.bankList.map(b => [b.name, String(b.bills), fmtRs(b.amount)])
-        : [['No bank payments recorded yet for these filters', '0', 'Rs. 0']];
+        : [['No payments credited yet for these filters', '0', 'Rs. 0']];
       if (d.bankList.length) {
-        bankBody.push(['TOTAL RECEIVED', String(d.settledCount + d.partialCount), fmtRs(d.totalReceived)]);
+        bankBody.push(['TOTAL CREDITED', String(d.settledCount + d.partialCount), fmtRs(d.totalReceived)]);
       }
 
       doc.autoTable({
         startY: nextY + 3,
-        head: [['Bank / Cash Account', 'Bills Count', 'Amount Received']],
+        head: [['Bank / Cash Account', 'Bills Count', 'Credited Amount']],
         body: bankBody,
         theme: 'grid',
         headStyles: { fillColor: [92, 6, 18], textColor: [239, 229, 201], fontSize: 9 },
@@ -1069,67 +1120,86 @@
         columnStyles: { 1: { halign: 'center' }, 2: { halign: 'right', fontStyle: 'bold' } },
         margin: { left: 14, right: 14 }
       });
-
       nextY = doc.lastAutoTable.finalY + 8;
 
-      // Section 2: Sales by Channel
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(11);
-      doc.setTextColor(92, 6, 18);
-      doc.text('2. Sales Breakdown by Type', 14, nextY);
-
-      const chBody = Object.entries(d.channelTotals).map(([name, info]) => [name, String(info.bills), fmtRs(info.amount)]);
-      doc.autoTable({
-        startY: nextY + 3,
-        head: [['Sales Type', 'No. of Bills', 'Total Sales']],
-        body: chBody,
-        theme: 'grid',
-        headStyles: { fillColor: [92, 6, 18], textColor: [239, 229, 201], fontSize: 9 },
-        bodyStyles: { fontSize: 9 },
-        columnStyles: { 1: { halign: 'center' }, 2: { halign: 'right', fontStyle: 'bold' } },
-        margin: { left: 14, right: 14 }
-      });
-
-      nextY = doc.lastAutoTable.finalY + 8;
-
-      // Section 3: Pending Bills (Action Needed)
-      if (d.pendingRows.length > 0) {
-        if (nextY > 245) { doc.addPage(); nextY = 16; }
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(11);
-        doc.setTextColor(159, 18, 57);
-        doc.text(`3. Pending / Unpaid Bills (${d.pendingRows.length} Bills - Balance: ${fmtRs(d.pendingAmount)})`, 14, nextY);
-
-        doc.autoTable({
-          startY: nextY + 3,
-          head: [['Date', 'Bill No', 'Branch', 'Staff', 'Bill Total', 'Paid', 'Balance Due']],
-          body: d.pendingRows.map(r => [r.date, r.billNo, r.branch, r.staff, fmtRs(r.billTotal), fmtRs(r.paid), fmtRs(r.balanceDue)]),
-          theme: 'striped',
-          headStyles: { fillColor: [159, 18, 57], textColor: [255, 255, 255], fontSize: 8 },
-          bodyStyles: { fontSize: 8 },
-          columnStyles: { 4: { halign: 'right' }, 5: { halign: 'right' }, 6: { halign: 'right', fontStyle: 'bold' } },
-          margin: { left: 14, right: 14 }
-        });
-        nextY = doc.lastAutoTable.finalY + 8;
-      }
-
-      // Section 4: Matching Bill Details
-      if (d.detailRows.length > 0) {
-        if (nextY > 245) { doc.addPage(); nextY = 16; }
+      // Section 2: Shop-Wise Bill Payments (Just like Shop WhatsApp Groups)
+      const shops = Object.entries(d.shopGroups);
+      if (shops.length) {
+        if (nextY > 240) { doc.addPage(); nextY = 16; }
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(11);
         doc.setTextColor(92, 6, 18);
-        doc.text(`4. Payment Details (${d.detailRows.length} Bills)`, 14, nextY);
+        doc.text('2. Shop Payments (Grouped by Shop / Branch)', 14, nextY);
+        nextY += 5;
 
+        shops.forEach(([branchName, g]) => {
+          if (nextY > 245) { doc.addPage(); nextY = 16; }
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(9.5);
+          doc.setTextColor(6, 95, 70);
+          doc.text(`${branchName}  —  Credited: ${fmtRs(g.credited)}   |   Pending: ${fmtRs(g.pending)}   (${g.totalBills} Bills)`, 14, nextY);
+
+          const rows = g.bills.length
+            ? g.bills.map(r => [r.date, r.billNo, r.staff, fmtRs(r.billTotal), r.paidTo, r.status])
+            : [['-', 'No bills match current status filter', '-', '-', '-', '-']];
+
+          doc.autoTable({
+            startY: nextY + 2,
+            head: [['Date', 'Bill No', 'Staff', 'Bill Amt', 'Credited To (Bank / Cash)', 'Status']],
+            body: rows,
+            theme: 'striped',
+            headStyles: { fillColor: [180, 83, 9], textColor: [255, 255, 255], fontSize: 8 },
+            bodyStyles: { fontSize: 7.5 },
+            columnStyles: { 3: { halign: 'right', fontStyle: 'bold' } },
+            margin: { left: 14, right: 14 }
+          });
+          nextY = doc.lastAutoTable.finalY + 7;
+        });
+      }
+
+      // Section 3: Online Shopping Payments (Grouped by SM Person, just like SM WhatsApp Group)
+      const sms = Object.entries(d.onlineSmGroups).sort((a, b) => b[1].credited - a[1].credited);
+      if (sms.length) {
+        if (nextY > 240) { doc.addPage(); nextY = 16; }
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(11);
+        doc.setTextColor(30, 64, 175);
+        doc.text('3. Online Shopping Payments (Grouped by SM Person)', 14, nextY);
+        nextY += 5;
+
+        // Summary table of all SM persons first
         doc.autoTable({
-          startY: nextY + 3,
-          head: [['Date', 'Bill No', 'Branch', 'Paid To (Bank / Cash)', 'Paid Amount', 'Status']],
-          body: d.detailRows.map(r => [r.date, r.billNo, r.branch, r.paidTo, fmtRs(r.paidAmount), r.status]),
-          theme: 'striped',
-          headStyles: { fillColor: [92, 6, 18], textColor: [239, 229, 201], fontSize: 8 },
-          bodyStyles: { fontSize: 7.5 },
-          columnStyles: { 4: { halign: 'right', fontStyle: 'bold' } },
+          startY: nextY,
+          head: [['SM Person (Online)', 'Bills', 'Total Sales', 'Credited', 'Pending']],
+          body: sms.map(([sm, g]) => [sm, String(g.totalBills), fmtRs(g.sales), fmtRs(g.credited), fmtRs(g.pending)]),
+          theme: 'grid',
+          headStyles: { fillColor: [30, 64, 175], textColor: [255, 255, 255], fontSize: 8.5 },
+          bodyStyles: { fontSize: 8.5 },
+          columnStyles: { 1: { halign: 'center' }, 2: { halign: 'right' }, 3: { halign: 'right', fontStyle: 'bold' }, 4: { halign: 'right' } },
           margin: { left: 14, right: 14 }
+        });
+        nextY = doc.lastAutoTable.finalY + 6;
+
+        // Detailed bills per SM person
+        sms.forEach(([smName, g]) => {
+          if (!g.bills.length) return;
+          if (nextY > 245) { doc.addPage(); nextY = 16; }
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(9.5);
+          doc.setTextColor(30, 64, 175);
+          doc.text(`SM: ${smName}  —  Credited: ${fmtRs(g.credited)}   |   Pending: ${fmtRs(g.pending)}`, 14, nextY);
+
+          doc.autoTable({
+            startY: nextY + 2,
+            head: [['Date', 'Bill No', 'Branch', 'Bill Amt', 'Credited To (Bank / Cash)', 'Status']],
+            body: g.bills.map(r => [r.date, r.billNo, r.branch, fmtRs(r.billTotal), r.paidTo, r.status]),
+            theme: 'striped',
+            headStyles: { fillColor: [37, 99, 235], textColor: [255, 255, 255], fontSize: 8 },
+            bodyStyles: { fontSize: 7.5 },
+            columnStyles: { 3: { halign: 'right', fontStyle: 'bold' } },
+            margin: { left: 14, right: 14 }
+          });
+          nextY = doc.lastAutoTable.finalY + 7;
         });
       }
 
@@ -1143,55 +1213,78 @@
 
       const wb = XLSX.utils.book_new();
 
-      // Sheet 1: Owner Summary (Simple, plain English)
+      // Sheet 1: Owner Summary
       const summarySheetData = [
         { "Item": "Report Period", "Details": `${d.fromDate} to ${d.toDate}` },
         { "Item": "Branch", "Details": d.branch },
-        { "Item": "Sales Channel", "Details": d.channel },
-        { "Item": "Total Sales Bills", "Details": d.totalBills },
-        { "Item": "Total Sales Amount (Rs.)", "Details": d.totalSales },
-        { "Item": "Money Received in Banks / Cash (Rs.)", "Details": d.totalReceived },
-        { "Item": "Money Still Pending (Rs.)", "Details": d.pendingAmount },
-        { "Item": "Collection Percentage", "Details": `${d.pct}%` },
+        { "Item": "Total Bills", "Details": d.totalBills },
+        { "Item": "Total Sales (Rs.)", "Details": d.totalSales },
+        { "Item": "Total Credited (Rs.)", "Details": d.totalReceived },
+        { "Item": "Bank / UPI Credited (Rs.)", "Details": d.bankUpiReceived },
+        { "Item": "Cash / Hand Credited (Rs.)", "Details": d.cashReceived },
+        { "Item": "Still Pending (Rs.)", "Details": d.pendingAmount },
+        { "Item": "Collection %", "Details": `${d.pct}%` },
         { "Item": "", "Details": "" },
-        { "Item": "--- MONEY BY BANK / CASH ACCOUNT ---", "Details": "" },
+        { "Item": "--- CREDITED BY BANK / CASH ---", "Details": "" },
         ...d.bankList.map(b => ({ "Item": `${b.name} (${b.bills} Bills)`, "Details": b.amount })),
         { "Item": "", "Details": "" },
-        { "Item": "--- SALES BY CHANNEL ---", "Details": "" },
-        ...Object.entries(d.channelTotals).map(([name, info]) => ({ "Item": `${name} (${info.bills} Bills)`, "Details": Math.round(info.amount) }))
+        { "Item": "--- SHOP GROUPS (CREDITED) ---", "Details": "" },
+        ...Object.entries(d.shopGroups).map(([br, g]) => ({ "Item": `${br} (${g.totalBills} Bills)`, "Details": Math.round(g.credited) })),
+        { "Item": "", "Details": "" },
+        { "Item": "--- ONLINE SM PERSONS (CREDITED) ---", "Details": "" },
+        ...Object.entries(d.onlineSmGroups).map(([sm, g]) => ({ "Item": `${sm} (${g.totalBills} Bills)`, "Details": Math.round(g.credited) }))
       ];
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summarySheetData), "Owner Summary");
 
-      // Sheet 2: Pending Bills Only
+      // Sheet 2: Shop Payments (By Branch)
+      const shopSheet = [];
+      Object.entries(d.shopGroups).forEach(([, g]) => {
+        g.bills.forEach(r => shopSheet.push({
+          "Shop / Branch": r.branch,
+          "Date": r.date,
+          "Bill No": r.billNo,
+          "Staff": r.staff,
+          "Bill Amount (Rs.)": r.billTotal,
+          "Credited To (Bank / Cash)": r.paidTo,
+          "Credited Amount (Rs.)": r.paidAmount,
+          "Pending (Rs.)": r.balanceDue,
+          "Status": r.status
+        }));
+      });
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(shopSheet.length ? shopSheet : [{ "Message": "No shop bills match filter." }]), "Shop Payments");
+
+      // Sheet 3: Online Shopping (By SM Person)
+      const onlineSheet = [];
+      Object.entries(d.onlineSmGroups).sort((a, b) => a[0].localeCompare(b[0])).forEach(([, g]) => {
+        g.bills.forEach(r => onlineSheet.push({
+          "SM Person": r.staff,
+          "Date": r.date,
+          "Bill No": r.billNo,
+          "Branch": r.branch,
+          "Bill Amount (Rs.)": r.billTotal,
+          "Credited To (Bank / Cash)": r.paidTo,
+          "Credited Amount (Rs.)": r.paidAmount,
+          "Pending (Rs.)": r.balanceDue,
+          "Status": r.status
+        }));
+      });
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(onlineSheet.length ? onlineSheet : [{ "Message": "No online bills match filter." }]), "Online By SM");
+
+      // Sheet 4: Pending Bills Only
       const pendingSheet = d.pendingRows.length
         ? d.pendingRows.map(r => ({
+            "Type": r.channel,
+            "Branch": r.branch,
+            "Staff / SM": r.staff,
             "Date": r.date,
             "Bill No": r.billNo,
-            "Branch": r.branch,
-            "Sales Type": r.channel,
-            "Staff": r.staff,
             "Bill Total (Rs.)": r.billTotal,
-            "Paid So Far (Rs.)": r.paid,
-            "Balance Due (Rs.)": r.balanceDue,
+            "Credited So Far (Rs.)": r.paidAmount,
+            "Pending Due (Rs.)": r.balanceDue,
             "Status": r.status
           }))
-        : [{ "Message": "All bills are fully paid for these filters!" }];
+        : [{ "Message": "All bills are credited!" }];
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(pendingSheet), "Pending Bills");
-
-      // Sheet 3: Full Payment Details
-      const detailsSheet = d.detailRows.map(r => ({
-        "Date": r.date,
-        "Bill No": r.billNo,
-        "Sales Type": r.channel,
-        "Branch": r.branch,
-        "Staff": r.staff,
-        "Bill Total (Rs.)": r.billTotal,
-        "Paid To (Bank / Cash)": r.paidTo,
-        "Amount Paid (Rs.)": r.paidAmount,
-        "Balance Left (Rs.)": r.balanceDue,
-        "Status": r.status
-      }));
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(detailsSheet.length ? detailsSheet : [{ "Message": "No rows match current status filter." }]), "Payment Details");
 
       XLSX.writeFile(wb, `Kailash_Owner_Payments_${formatToYYYYMMDD(new Date())}.xlsx`);
     }
