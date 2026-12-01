@@ -929,11 +929,12 @@
           ? validSplits.map(s => `${s.account.trim()} (${fmtRs(parseFloat(s.amount) || 0)})`).join(', ')
           : 'Not Entered Yet';
 
-        const includeRow =
-          statusFilter === 'all' ||
-          (statusFilter === 'settled' && st.isFullySettled) ||
-          (statusFilter === 'partial' && st.isPartial) ||
-          (statusFilter === 'unsettled' && st.isPending);
+        const includeRow = forceSettledOnly
+          ? st.isFullySettled
+          : (statusFilter === 'all' ||
+             (statusFilter === 'settled' && st.isFullySettled) ||
+             (statusFilter === 'partial' && st.isPartial) ||
+             (statusFilter === 'unsettled' && st.isPending));
 
         const rowObj = {
           date: b.dateISO,
@@ -1043,7 +1044,7 @@
       }
     }
 
-    function getSimplePaymentRows() {
+    function getSimplePaymentRows(forceSettledOnly = false) {
       const fromDate = document.getElementById('filter-from-date')?.value || '';
       const toDate = document.getElementById('filter-to-date')?.value || '';
       const storeFilter = document.getElementById('filter-store')?.value || 'all';
@@ -1131,8 +1132,8 @@
       if (!window.jspdf || !window.jspdf.jsPDF) {
         return alert("PDF engine is still loading. Please try again in 2 seconds.");
       }
-      const simple = getSimplePaymentRows();
-      if (!simple.rows.length) return alert("No bills found for the selected filters.");
+      const simple = getSimplePaymentRows(true);
+      if (!simple.rows.length) return alert("No settled invoices found for the selected dates / branch.");
 
       const { jsPDF } = window.jspdf;
       const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -1147,20 +1148,27 @@
       doc.setTextColor(239, 229, 201);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(14);
-      doc.text('KAILASH KALAMKARI - PAYMENT DETAILS', 14, 11);
+      doc.text('KAILASH KALAMKARI - SETTLED INVOICES', 14, 11);
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8.5);
-      doc.text(`Dates: ${simple.fromDate} to ${simple.toDate}  |  Branch: ${simple.branch}  |  Filter: ${simple.statusLabel}  |  Credited: ${fmtRs(simple.totalCreditedAmt)}`, 14, 18.5);
+      doc.text(`Dates: ${simple.fromDate} to ${simple.toDate}  |  Branch: ${simple.branch}  |  Settled Bills: ${simple.rows.length}  |  Total Credited: Rs. ${simple.totalCreditedAmt.toLocaleString('en-IN')}`, 14, 18.5);
 
       const body = simple.rows.map(r => [
         String(r.slNo),
         r.billNo,
         r.agentName,
-        fmtRs(r.billAmount),
-        fmtRs(r.creditedAmount),
+        r.billAmount.toLocaleString('en-IN'),
+        r.creditedAmount.toLocaleString('en-IN'),
         r.account
       ]);
-      body.push(['', 'TOTAL', `${simple.rows.length} Bills`, fmtRs(simple.totalBillAmt), fmtRs(simple.totalCreditedAmt), '']);
+      body.push([
+        '',
+        'TOTAL',
+        `${simple.rows.length} Settled Bills`,
+        simple.totalBillAmt.toLocaleString('en-IN'),
+        simple.totalCreditedAmt.toLocaleString('en-IN'),
+        ''
+      ]);
 
       doc.autoTable({
         startY: 30,
@@ -1170,14 +1178,41 @@
         headStyles: { fillColor: [92, 6, 18], textColor: [239, 229, 201], fontSize: 8 },
         bodyStyles: { fontSize: 8, textColor: [30, 30, 30] },
         columnStyles: {
-          0: { halign: 'center', cellWidth: 14 },
-          3: { halign: 'right' },
-          4: { halign: 'right', fontStyle: 'bold' }
+          0: { halign: 'center', cellWidth: 13 },
+          1: { cellWidth: 24 },
+          2: { cellWidth: 32 },
+          3: { halign: 'right', cellWidth: 24 },
+          4: { halign: 'right', fontStyle: 'bold', cellWidth: 28 },
+          5: { cellWidth: 'auto' }
         },
         margin: { left: 10, right: 10 }
       });
 
-      doc.save(`Kailash_Payment_Details_${formatToYYYYMMDD(new Date())}.pdf`);
+      let nextY = doc.lastAutoTable.finalY + 8;
+      if (simple.bankList.length) {
+        if (nextY > 250) { doc.addPage(); nextY = 16; }
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10);
+        doc.setTextColor(92, 6, 18);
+        doc.text('ACCOUNT-WISE TOTAL CREDITED', 10, nextY);
+
+        doc.autoTable({
+          startY: nextY + 3,
+          head: [['IN WHICH ACCOUNT', 'TOTAL CREDITED']],
+          body: [
+            ...simple.bankList.map(b => [b.name, `Rs. ${b.amount.toLocaleString('en-IN')}`]),
+            ['GRAND TOTAL', `Rs. ${simple.totalCreditedAmt.toLocaleString('en-IN')}`]
+          ],
+          theme: 'grid',
+          headStyles: { fillColor: [92, 6, 18], textColor: [239, 229, 201], fontSize: 8.5 },
+          bodyStyles: { fontSize: 8.5 },
+          columnStyles: { 1: { halign: 'right', fontStyle: 'bold' } },
+          margin: { left: 10, right: 10 },
+          tableWidth: 110
+        });
+      }
+
+      doc.save(`Kailash_Settled_Invoices_${formatToYYYYMMDD(new Date())}.pdf`);
     }
 
     function makeMobileSheet(aoa, minWidths = []) {
