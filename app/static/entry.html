@@ -1050,7 +1050,15 @@
       const statusFilter = document.getElementById('filter-status')?.value || 'all';
       const searchVal = (document.getElementById('table-search')?.value || '').toLowerCase().trim();
 
+      const statusLabels = {
+        all: 'All Statuses',
+        settled: 'Full Settled Only',
+        partial: 'Partial Only',
+        unsettled: 'Pending Only'
+      };
+
       const rows = [];
+      const accountTotals = {};
       let totalBillAmt = 0;
       let totalCreditedAmt = 0;
 
@@ -1077,6 +1085,11 @@
         if (!includeRow) return;
 
         const validSplits = st.currentRows.filter(s => s.account && s.account.trim() !== '' && (parseFloat(s.amount) || 0) > 0);
+        validSplits.forEach(s => {
+          const acc = s.account.trim();
+          accountTotals[acc] = (accountTotals[acc] || 0) + (parseFloat(s.amount) || 0);
+        });
+
         const accountText = validSplits.length
           ? (validSplits.length === 1
               ? validSplits[0].account.trim()
@@ -1098,11 +1111,17 @@
         });
       });
 
+      const bankList = Object.entries(accountTotals)
+        .map(([name, amt]) => ({ name, amount: Math.round(amt) }))
+        .sort((a, b) => b.amount - a.amount);
+
       return {
         fromDate: fromDate || 'Start',
         toDate: toDate || 'Today',
         branch: storeFilter === 'all' ? 'All Branches' : storeFilter,
+        statusLabel: statusLabels[statusFilter] || 'All Statuses',
         rows,
+        bankList,
         totalBillAmt,
         totalCreditedAmt
       };
@@ -1112,7 +1131,6 @@
       if (!window.jspdf || !window.jspdf.jsPDF) {
         return alert("PDF engine is still loading. Please try again in 2 seconds.");
       }
-      const d = buildOwnerReportData();
       const simple = getSimplePaymentRows();
       if (!simple.rows.length) return alert("No bills found for the selected filters.");
 
@@ -1131,8 +1149,8 @@
       doc.setFontSize(14);
       doc.text('KAILASH KALAMKARI - PAYMENT DETAILS', 14, 11);
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(9);
-      doc.text(`Dates: ${simple.fromDate} to ${simple.toDate}  |  Branch: ${simple.branch}  |  Total Credited: ${fmtRs(simple.totalCreditedAmt)}`, 14, 18.5);
+      doc.setFontSize(8.5);
+      doc.text(`Dates: ${simple.fromDate} to ${simple.toDate}  |  Branch: ${simple.branch}  |  Filter: ${simple.statusLabel}  |  Credited: ${fmtRs(simple.totalCreditedAmt)}`, 14, 18.5);
 
       const body = simple.rows.map(r => [
         String(r.slNo),
@@ -1178,12 +1196,11 @@
     function exportBankStatementExcel() {
       if (typeof XLSX === 'undefined') return alert("Excel engine loading.");
       const simple = getSimplePaymentRows();
-      const d = buildOwnerReportData();
-      if (!simple.rows.length) return alert("No transactions to export.");
+      if (!simple.rows.length) return alert("No transactions to export for the current filter.");
 
       const wb = XLSX.utils.book_new();
 
-      // Sheet 1: Exact Simple 6-Column Format requested by Owner
+      // Sheet 1: Exact Simple 6-Column Format (ONLY currently filtered bills!)
       const paymentsAoa = [
         ["SL.NO", "BILL NO", "AGENT NAME", "BILL AMOUNT", "AMOUNT CREDITED", "IN WHICH ACCOUNT"],
         ...simple.rows.map(r => [
@@ -1198,18 +1215,21 @@
       ];
       XLSX.utils.book_append_sheet(wb, makeMobileSheet(paymentsAoa, [8, 14, 20, 14, 16, 26]), "Payments");
 
-      // Sheet 2: Quick Account Summary
+      // Sheet 2: Quick Account Summary (computed ONLY from the filtered rows)
       const summaryAoa = [
-        ["SUMMARY", "AMOUNT"],
+        ["SUMMARY", "VALUE"],
         ["Dates", `${simple.fromDate} to ${simple.toDate}`],
+        ["Branch", simple.branch],
+        ["Filter Applied", simple.statusLabel],
+        ["Filtered Bills Count", simple.rows.length],
         ["Total Bill Amount", simple.totalBillAmt],
         ["Total Amount Credited", simple.totalCreditedAmt],
         ["Pending Amount", Math.max(0, simple.totalBillAmt - simple.totalCreditedAmt)],
         ["", ""],
         ["ACCOUNT NAME", "TOTAL CREDITED"],
-        ...(d.bankList.length ? d.bankList.map(b => [b.name, b.amount]) : [["No payments credited yet", 0]])
+        ...(simple.bankList.length ? simple.bankList.map(b => [b.name, b.amount]) : [["No payments credited in this filter", 0]])
       ];
-      XLSX.utils.book_append_sheet(wb, makeMobileSheet(summaryAoa, [24, 18]), "Account Summary");
+      XLSX.utils.book_append_sheet(wb, makeMobileSheet(summaryAoa, [26, 20]), "Account Summary");
 
       XLSX.writeFile(wb, `Kailash_Simple_Payments_${formatToYYYYMMDD(new Date())}.xlsx`);
     }
