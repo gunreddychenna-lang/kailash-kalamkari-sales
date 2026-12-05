@@ -120,6 +120,7 @@ def get_portal_bills_master(db: Database, branch_ids: Optional[List[int]]) -> Di
             FROM invoice_masters im
             JOIN branches b ON b.id = im.branch_id
             WHERE {b_sql}
+              AND EXISTS (SELECT 1 FROM sales_lines sl WHERE sl.invoice_id = im.id AND sl.is_source_deleted = FALSE)
             ORDER BY im.bill_date ASC, im.invoice_no ASC
             """,
             params,

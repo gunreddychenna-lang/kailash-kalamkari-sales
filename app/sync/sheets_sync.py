@@ -502,6 +502,13 @@ def run_sheets_sync(
                     if sid in existing_by_sid:
                         prev = existing_by_sid[sid]
                         if prev["row_content_hash"] == normalized["row_content_hash"]:
+                            if prev["is_source_deleted"]:
+                                db.execute(
+                                    conn,
+                                    "UPDATE sales_lines SET is_source_deleted = FALSE, updated_at = ? WHERE id = ?",
+                                    (datetime.now(timezone.utc).isoformat(), prev["id"]),
+                                )
+                                touched_invoice_ids.add(int(prev["invoice_id"]))
                             rows_unchanged += 1
                             continue
 
@@ -681,6 +688,12 @@ def run_sheets_sync(
                         )
                         db.execute(
                             conn,
+                            "DELETE FROM invoice_settlements WHERE idempotency_key = ?",
+                            (f"gsheet::{prev_sid}",),
+                        )
+                        touched_invoice_ids.add(int(prev_row["invoice_id"]))
+                        db.execute(
+                            conn,
                             """
                             INSERT INTO sync_exceptions (
                                 sync_run_id, source_line_id, branch_id, invoice_no,
@@ -696,6 +709,42 @@ def run_sheets_sync(
                                 f"{-to_decimal(prev_row['final_amount']):.2f}",
                             ),
                         )
+
+                # Heal any already-deleted source lines whose invoice_masters or gsheet settlements were left stale
+                deleted_sids = [
+                    r["source_line_id"]
+                    for r in db.fetch_all(
+                        conn,
+                        "SELECT source_line_id FROM sales_lines WHERE branch_id = ? AND is_source_deleted = TRUE",
+                        (branch_id,),
+                    )
+                ]
+                for dsid in deleted_sids:
+                    db.execute(
+                        conn,
+                        "DELETE FROM invoice_settlements WHERE idempotency_key = ?",
+                        (f"gsheet::{dsid}",),
+                    )
+
+                inv_rows = db.fetch_all(
+                    conn,
+                    "SELECT id, final_amount FROM invoice_masters WHERE branch_id = ?",
+                    (branch_id,),
+                )
+                active_sums_rows = db.fetch_all(
+                    conn,
+                    "SELECT invoice_id, final_amount FROM sales_lines WHERE branch_id = ? AND is_source_deleted = FALSE",
+                    (branch_id,),
+                )
+                active_sum_by_inv: Dict[int, Decimal] = {}
+                for ar in active_sums_rows:
+                    iid = int(ar["invoice_id"])
+                    active_sum_by_inv[iid] = active_sum_by_inv.get(iid, Decimal("0.00")) + to_decimal(ar["final_amount"])
+                for ir in inv_rows:
+                    iid = int(ir["id"])
+                    expected_sum = active_sum_by_inv.get(iid, Decimal("0.00"))
+                    if abs(to_decimal(ir["final_amount"]) - expected_sum) > Decimal("0.01"):
+                        touched_invoice_ids.add(iid)
 
                 for inv_id in touched_invoice_ids:
                     _recalculate_invoice_master(db, conn, inv_id)

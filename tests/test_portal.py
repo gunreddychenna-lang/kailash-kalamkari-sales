@@ -575,5 +575,41 @@ class PortalPhase1Tests(unittest.TestCase):
             self.assertEqual(r_st.json()["rows"][0]["MobileNo"], "")
 
 
+
+    def test_15_deleted_duplicate_sheet_row_recalculates_invoice_and_hides_from_portal(self) -> None:
+        header = [
+            "Sl.No", "Branch Name", "Bil No", "Item Name", "Bill Date", "Qty",
+            "Rate", "Discount", "BillAmount", "SM Name", "PayMode", "Sale type", "Bank Account",
+        ]
+        row1 = ["1", "Main Branch", "111BN9999", "Saree A", "2026-12-01", "1", "5000", "0", "5000", "Mouni", "UPI", "Offline", "SBI"]
+        row2_dup = ["2", "Main Branch", "111BN9999", "Saree A", "2026-12-01", "1", "5000", "0", "5000", "Mouni", "UPI", "Offline", "SBI"]
+
+        def fetcher_with_dup(source):
+            if source.key == "main_branch":
+                return [header, row1, row2_dup]
+            return [header]
+
+        def fetcher_after_delete(source):
+            if source.key == "main_branch":
+                return [header, row1]
+            return [header]
+
+        run_sheets_sync(self.db, self.settings, trigger_type="manual", fetcher=fetcher_with_dup)
+        owner_client = TestClient(self.app)
+        self._login(owner_client, "owner1", "OwnerPass#2026")
+        b1 = owner_client.get("/api/portal/bills-master").json()["bills"]
+        inv1 = [b for b in b1 if b["bill_no"] == "111BN9999"][0]
+        self.assertEqual(inv1["bill_amount"], 10000.0)
+
+        # Now delete the accidental duplicate row from the sheet and re-sync
+        res2 = run_sheets_sync(self.db, self.settings, trigger_type="manual", fetcher=fetcher_after_delete)
+        self.assertEqual(res2.deletes_detected, 1)
+
+        b2 = owner_client.get("/api/portal/bills-master").json()["bills"]
+        inv2 = [b for b in b2 if b["bill_no"] == "111BN9999"][0]
+        self.assertEqual(inv2["bill_amount"], 5000.0)
+        self.assertEqual(sum(s["amount"] for s in inv2["settlements"]), 5000.0)
+
+
 if __name__ == "__main__":
     unittest.main()
