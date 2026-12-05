@@ -43,8 +43,10 @@ CREATE TABLE IF NOT EXISTS branches (
 );
 
 INSERT INTO branches (code, name, legacy_source_code) VALUES
-    ('MAIN', 'Main Branch', 'Main Branch'),
-    ('KHPS', 'KHPS',        'KHPS-FR')
+    ('MAIN',   'Main Branch',      'Main Branch'),
+    ('KHPS',   'KHPS',             'KHPS-FR'),
+    ('VISWA',  'Viswa Kalamkari',  'Viswa Kalamkari'),
+    ('POORNA', 'Poorna Kalamkari', 'Poorna Kalamkari')
 ON CONFLICT (code) DO NOTHING;
 
 -- ----------------------------------------------------------------------------

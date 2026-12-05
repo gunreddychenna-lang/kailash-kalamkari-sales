@@ -68,6 +68,24 @@ class PortalPhase1Tests(unittest.TestCase):
                     discount_column="Discoun",
                     legacy_branch_identifier="KHPS-FR",
                 ),
+                SheetSourceConfig(
+                    key="viswa_kalamkari",
+                    branch_code="VISWA",
+                    branch_name="Viswa Kalamkari",
+                    spreadsheet_id="1b5UCFMXHmdDIaBvAadTbmOMdeQsvtMHcjXvZ1Aq5efc",
+                    sheet_name="Viswa",
+                    discount_column="Discount",
+                    legacy_branch_identifier="Viswa Kalamkari",
+                ),
+                SheetSourceConfig(
+                    key="poorna_kalamkari",
+                    branch_code="POORNA",
+                    branch_name="Poorna Kalamkari",
+                    spreadsheet_id="1e1lzPHdD1EnnQGXgp1gL3gsIwajoq-WgtF37L3ifisk",
+                    sheet_name="Poorna",
+                    discount_column="Discount",
+                    legacy_branch_identifier="Poorna Kalamkari",
+                ),
             ],
         )
         self.db = Database(self.settings.database_url)
@@ -127,7 +145,11 @@ class PortalPhase1Tests(unittest.TestCase):
             khps_rows = khps_rows[:1]
 
         def _fetch(source: SheetSourceConfig):
-            return main_rows if source.branch_code == "MAIN" else khps_rows
+            if source.branch_code == "MAIN":
+                return main_rows
+            if source.branch_code == "KHPS":
+                return khps_rows
+            return khps_rows[:1]
 
         return _fetch
 
@@ -476,10 +498,12 @@ class PortalPhase1Tests(unittest.TestCase):
                     ["Bil No", "Bill Date", "Item Name", "Qty", "Rate", "Discount", "BillAmount", "SM Name", "PayMode"],
                     ["M-1", "2026-11-24", "Kalamkari Saree", "1", "5000", "0", "5000", "Chenna kesava reddy", "UPI"],
                 ]
-            return [
-                ["Bil No", "Bill Date", "Item Name", "Qty", "Rate", "Discoun", "BillAmount", "SM Name", "PayMode"],
-                ["K-1", "2026-11-24", "Tussar Saree", "1", "3000", "0", "3000", "Chenna Kesava Reddy", "Cash"],
-            ]
+            if source.branch_code == "KHPS":
+                return [
+                    ["Bil No", "Bill Date", "Item Name", "Qty", "Rate", "Discoun", "BillAmount", "SM Name", "PayMode"],
+                    ["K-1", "2026-11-24", "Tussar Saree", "1", "3000", "0", "3000", "Chenna Kesava Reddy", "Cash"],
+                ]
+            return [["Bil No", "Bill Date", "Item Name", "Qty", "Rate", "Discount", "BillAmount", "SM Name", "PayMode"]]
 
         res = run_sheets_sync(self.db, self.settings, trigger_type="manual", fetcher=_two_branch_same_agent_fetcher)
         self.assertEqual(res.rows_inserted, 2)
@@ -510,10 +534,12 @@ class PortalPhase1Tests(unittest.TestCase):
                     ["B-101", "2026-11-24", "Silk Saree", "1", "10000", "0", "10000", "Mouni", "UPI", "42441-TJ"],
                     ["B-102", "2026-11-24", "Cotton Saree", "1", "4000", "0", "4000", "Mouni", "Cash", ""],
                 ]
-            return [
-                ["Bil No", "Bill Date", "Item Name", "Qty", "Rate", "Discoun", "BillAmount", "SM Name", "PayMode", "Account Name"],
-                ["K-201", "2026-11-24", "Tussar Saree", "1", "7500", "0", "7500", "Swathi", "Cash", "Cash"],
-            ]
+            if source.branch_code == "KHPS":
+                return [
+                    ["Bil No", "Bill Date", "Item Name", "Qty", "Rate", "Discoun", "BillAmount", "SM Name", "PayMode", "Account Name"],
+                    ["K-201", "2026-11-24", "Tussar Saree", "1", "7500", "0", "7500", "Swathi", "Cash", "Cash"],
+                ]
+            return [["Bil No", "Bill Date", "Item Name", "Qty", "Rate", "Discount", "BillAmount", "SM Name", "PayMode", "Account Name"]]
 
         res = run_sheets_sync(self.db, self.settings, trigger_type="manual", fetcher=_sheet_with_banks)
         self.assertEqual(res.rows_inserted, 3)
@@ -609,6 +635,33 @@ class PortalPhase1Tests(unittest.TestCase):
         inv2 = [b for b in b2 if b["bill_no"] == "111BN9999"][0]
         self.assertEqual(inv2["bill_amount"], 5000.0)
         self.assertEqual(sum(s["amount"] for s in inv2["settlements"]), 5000.0)
+
+
+
+    def test_16_viswa_and_poorna_branches_auto_created_and_synced(self) -> None:
+        header = [
+            "Sl.No", "Branch Name", "Bil No", "Item Name", "Bill Date", "Qty",
+            "Rate", "Discount", "BillAmount", "SM Name", "PayMode", "Sale type", "Bank Account",
+        ]
+        def _fetcher(source: SheetSourceConfig):
+            if source.branch_code == "VISWA":
+                return [header, ["1", "Viswa", "V1001", "Cotton Saree", "2026-12-05", "1", "3000", "0", "3000", "Mouni", "UPI", "Offline", "SBI"]]
+            if source.branch_code == "POORNA":
+                return [header, ["1", "Poorna", "P2001", "Silk Saree", "2026-12-05", "1", "7000", "0", "7000", "Venkatesh", "Cash", "Offline", "Cash"]]
+            return [header]
+
+        with self.db.connection() as conn:
+            self.db.execute(conn, "DELETE FROM branches WHERE code IN ('VISWA', 'POORNA')")
+
+        res = run_sheets_sync(self.db, self.settings, trigger_type="manual", fetcher=_fetcher)
+        self.assertEqual(res.rows_inserted, 2)
+
+        owner_client = TestClient(self.app)
+        self._login(owner_client, "owner1", "OwnerPass#2026")
+        bills = owner_client.get("/api/portal/bills-master").json()["bills"]
+        branches = {b["branch"] for b in bills}
+        self.assertIn("Viswa Kalamkari", branches)
+        self.assertIn("Poorna Kalamkari", branches)
 
 
 if __name__ == "__main__":

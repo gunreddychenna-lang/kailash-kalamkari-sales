@@ -529,6 +529,10 @@ def _normalize_legacy_branch(store_name: str) -> str:
     s = (store_name or "").strip().lower()
     if "khps" in s:
         return "KHPS"
+    if "viswa" in s:
+        return "VISWA"
+    if "poorna" in s:
+        return "POORNA"
     return "MAIN"
 
 

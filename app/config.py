@@ -70,6 +70,30 @@ def load_settings() -> Settings:
             discount_column=os.getenv("KHPS_DISCOUNT_COL", "Discoun"),
             legacy_branch_identifier="KHPS-FR",
         ),
+        SheetSourceConfig(
+            key="viswa_kalamkari",
+            branch_code="VISWA",
+            branch_name="Viswa Kalamkari",
+            spreadsheet_id=os.getenv(
+                "VISWA_SPREADSHEET_ID",
+                "1b5UCFMXHmdDIaBvAadTbmOMdeQsvtMHcjXvZ1Aq5efc",
+            ),
+            sheet_name=os.getenv("VISWA_SHEET_NAME", "Viswa"),
+            discount_column=os.getenv("VISWA_DISCOUNT_COL", "Discount"),
+            legacy_branch_identifier="Viswa Kalamkari",
+        ),
+        SheetSourceConfig(
+            key="poorna_kalamkari",
+            branch_code="POORNA",
+            branch_name="Poorna Kalamkari",
+            spreadsheet_id=os.getenv(
+                "POORNA_SPREADSHEET_ID",
+                "1e1lzPHdD1EnnQGXgp1gL3gsIwajoq-WgtF37L3ifisk",
+            ),
+            sheet_name=os.getenv("POORNA_SHEET_NAME", "Poorna"),
+            discount_column=os.getenv("POORNA_DISCOUNT_COL", "Discount"),
+            legacy_branch_identifier="Poorna Kalamkari",
+        ),
     ]
 
     return Settings(

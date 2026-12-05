@@ -456,8 +456,13 @@ def run_sheets_sync(
             with db.connection() as conn:
                 branch = db.fetch_one(conn, "SELECT id, code FROM branches WHERE code = ?", (source.branch_code,))
                 if not branch:
-                    raise RuntimeError(f"Branch '{source.branch_code}' not found in database")
-                branch_id = int(branch["id"])
+                    branch_id = db.insert_returning_id(
+                        conn,
+                        "INSERT INTO branches (code, name, legacy_source_code) VALUES (?, ?, ?)",
+                        (source.branch_code, source.branch_name, source.legacy_branch_identifier),
+                    )
+                else:
+                    branch_id = int(branch["id"])
 
                 existing_rows = db.fetch_all(
                     conn,
