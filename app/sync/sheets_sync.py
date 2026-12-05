@@ -135,6 +135,67 @@ def fetch_sheet_values_with_retry(
     raise RuntimeError(f"Failed to fetch sheet '{source.sheet_name}' after {max_attempts} attempts: {last_err}")
 
 
+def _build_paymode_map_from_rows(raw_values: List[List[Any]]) -> Dict[str, Decimal]:
+    """Parse a PayMode tab where each Bill No should appear once with its true bill total."""
+    if not raw_values or len(raw_values) < 2:
+        return {}
+    hmap = {str(h).strip().lower(): idx for idx, h in enumerate(raw_values[0]) if str(h).strip()}
+    out: Dict[str, Decimal] = {}
+    for row in raw_values[1:]:
+        inv_no = _cell(row, hmap, ["invoice no", "invoice_no", "bill no", "bil no", "billno", "bill number", "invoice", "invoice/bill number"])
+        if not inv_no:
+            continue
+        amt_raw = _cell(row, hmap, ["final amount", "final_amount", "billamount", "bill amount", "net amount", "amount", "total", "paid amount"])
+        if amt_raw == "":
+            continue
+        amt = to_decimal(amt_raw, default=Decimal("0.00"))
+        key = inv_no.strip().upper()
+        # Keep first entry if Bill No accidentally appears twice in PayMode tab
+        if key not in out:
+            out[key] = amt
+    return out
+
+
+def fetch_paymode_values_with_retry(
+    settings: Settings,
+    source: SheetSourceConfig,
+    max_attempts: int = 2,
+) -> List[List[str]]:
+    """Fetch the PayMode tab from the same spreadsheet (case-insensitive tab match)."""
+    try:
+        token = get_google_access_token(settings)
+        headers = {"Authorization": f"Bearer {token}"}
+        meta_url = f"https://sheets.googleapis.com/v4/spreadsheets/{source.spreadsheet_id}"
+        meta_resp = requests.get(meta_url, headers=headers, params={"fields": "sheets.properties.title"}, timeout=20)
+        meta_resp.raise_for_status()
+        titles = [s["properties"]["title"] for s in meta_resp.json().get("sheets", []) if s.get("properties", {}).get("title")]
+        paymode_tab = None
+        for t in titles:
+            tl = t.strip().lower().replace("_", " ")
+            if tl in {"paymode", "pay mode", "payment mode", "payments"} or "paymode" in tl:
+                paymode_tab = t
+                break
+        if not paymode_tab:
+            return []
+        range_ref = f"'{paymode_tab}'!A:Z"
+        url = f"https://sheets.googleapis.com/v4/spreadsheets/{source.spreadsheet_id}/values/{requests.utils.quote(range_ref)}"
+        for attempt in range(1, max_attempts + 1):
+            resp = requests.get(
+                url,
+                headers=headers,
+                params={"valueRenderOption": "UNFORMATTED_VALUE", "dateTimeRenderOption": "FORMATTED_STRING"},
+                timeout=30,
+            )
+            if resp.status_code in {429, 500, 502, 503, 504} and attempt < max_attempts:
+                time.sleep(1)
+                continue
+            resp.raise_for_status()
+            return resp.json().get("values", [])
+    except Exception:
+        return []
+    return []
+
+
 def _header_map(headers: List[Any]) -> Dict[str, int]:
     return {str(h).strip().lower(): idx for idx, h in enumerate(headers) if str(h).strip()}
 
@@ -170,7 +231,7 @@ def normalize_sheet_row(
             "invoice_no": invoice_no or f"ROW-{row_number}",
         }
 
-    serial_no = _cell(row, hmap, ["s.no", "sno", "sl no", "serial no", "serial number", "serial_no"], default=str(row_number))
+    serial_no = _cell(row, hmap, ["sl.no", "slno", "s.no", "sno", "sl no", "serial no", "serial number", "serial_no"], default=str(row_number))
     raw_branch = _cell(row, hmap, ["branch", "branch name", "store", "store name", "branch_name"], default=source.legacy_branch_identifier)
     qty = to_decimal(_cell(row, hmap, ["qty", "quantity", "units"], default="1"), default=Decimal("1.00"))
     rate = to_decimal(_cell(row, hmap, ["rate", "unit price", "price", "mrp"], default="0"))
@@ -417,6 +478,7 @@ def run_sheets_sync(
     triggered_by: Optional[int] = None,
     source_key: str = "all",
     fetcher: Optional[Callable[[SheetSourceConfig], List[List[Any]]]] = None,
+    paymode_fetcher: Optional[Callable[[SheetSourceConfig], List[List[Any]]]] = None,
 ) -> SyncResult:
     """Execute incremental sync for configured Google Sheets without overwriting history."""
     lock_name = f"sheets_sync:{source_key}"
@@ -449,9 +511,45 @@ def run_sheets_sync(
             raw_values = fetcher(source) if fetcher else fetch_sheet_values_with_retry(settings, source)
             if not raw_values:
                 continue
+            paymode_raw = paymode_fetcher(source) if paymode_fetcher else ([] if fetcher else fetch_paymode_values_with_retry(settings, source))
+            paymode_totals = _build_paymode_map_from_rows(paymode_raw)
             hmap = _header_map(raw_values[0])
             seen_source_ids: set[str] = set()
             touched_invoice_ids: set[int] = set()
+
+            # Pre-normalize rows and reject duplicate/excess lines whose sum exceeds PayMode bill total
+            parsed_entries: List[Dict[str, Any]] = []
+            by_inv_key: Dict[str, List[Dict[str, Any]]] = {}
+            for offset, raw_row in enumerate(raw_values[1:], start=2):
+                normalized = normalize_sheet_row(source, hmap, raw_row, offset)
+                if normalized is None:
+                    continue
+                parsed_entries.append(normalized)
+                if "validation_error" not in normalized:
+                    by_inv_key.setdefault(normalized["invoice_no"].strip().upper(), []).append(normalized)
+
+            skipped_duplicate_sids: set[str] = set()
+            for inv_key, inv_lines in by_inv_key.items():
+                if inv_key not in paymode_totals:
+                    continue
+                expected_total = paymode_totals[inv_key]
+                lines_sum = sum((to_decimal(ln["final_amount"]) for ln in inv_lines), Decimal("0.00"))
+                if lines_sum <= expected_total + Decimal("0.50"):
+                    continue
+                # Excess found! First drop exact duplicate (product, amount) lines, then cap remaining excess
+                seen_item_amt: set[tuple[str, str]] = set()
+                kept_sum = Decimal("0.00")
+                for ln in inv_lines:
+                    sig = (ln["product_name"].strip().upper(), ln["final_amount"])
+                    amt = to_decimal(ln["final_amount"])
+                    if sig in seen_item_amt:
+                        skipped_duplicate_sids.add(ln["source_line_id"])
+                        continue
+                    if kept_sum + amt > expected_total + Decimal("0.50") and kept_sum > Decimal("0.00"):
+                        skipped_duplicate_sids.add(ln["source_line_id"])
+                        continue
+                    seen_item_amt.add(sig)
+                    kept_sum += amt
 
             with db.connection() as conn:
                 branch = db.fetch_one(conn, "SELECT id, code FROM branches WHERE code = ?", (source.branch_code,))
@@ -476,10 +574,7 @@ def run_sheets_sync(
                 )
                 existing_by_sid = {r["source_line_id"]: r for r in existing_rows}
 
-                for offset, raw_row in enumerate(raw_values[1:], start=2):
-                    normalized = normalize_sheet_row(source, hmap, raw_row, offset)
-                    if normalized is None:
-                        continue
+                for normalized in parsed_entries:
                     rows_scanned += 1
 
                     if "validation_error" in normalized:
@@ -493,12 +588,15 @@ def run_sheets_sync(
                             """,
                             (
                                 run_id,
-                                f"INVALID-{source.branch_code}-{offset}",
+                                f"INVALID-{source.branch_code}-{normalized['source_row_number']}",
                                 branch_id,
                                 normalized["invoice_no"],
                                 json.dumps(normalized),
                             ),
                         )
+                        continue
+
+                    if normalized["source_line_id"] in skipped_duplicate_sids:
                         continue
 
                     sid = normalized["source_line_id"]

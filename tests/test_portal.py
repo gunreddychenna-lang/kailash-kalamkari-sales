@@ -664,5 +664,52 @@ class PortalPhase1Tests(unittest.TestCase):
         self.assertIn("Poorna Kalamkari", branches)
 
 
+
+    def test_17_paymode_crosscheck_blocks_duplicate_excess_rows(self) -> None:
+        header = [
+            "Sl.No", "Branch Name", "Bil No", "Item Name", "Bill Date", "Qty",
+            "Rate", "Discount", "BillAmount", "SM Name", "PayMode", "Sale type", "Bank Account",
+        ]
+        paymode_header = ["Bil No", "BillAmount", "PayMode"]
+
+        def store_fetcher(source):
+            if source.branch_code == "MAIN":
+                return [
+                    header,
+                    ["10", "Main Branch", "111BN7777", "Silk Saree", "2026-12-05", "1", "3000", "0", "3000", "Mouni", "UPI", "Offline", "SBI"],
+                    # Accidental duplicate of item 1
+                    ["11", "Main Branch", "111BN7777", "Silk Saree", "2026-12-05", "1", "3000", "0", "3000", "Mouni", "UPI", "Offline", "SBI"],
+                    # Second legitimate item on the same bill
+                    ["12", "Main Branch", "111BN7777", "Cotton Dupatta", "2026-12-05", "1", "1500", "0", "1500", "Mouni", "UPI", "Offline", "SBI"],
+                ]
+            return [header]
+
+        def paymode_fetcher(source):
+            if source.branch_code == "MAIN":
+                return [
+                    paymode_header,
+                    ["111BN7777", "4500", "UPI"],
+                    # Even if PayMode accidentally has 111BN7777 twice, it must not double-count
+                    ["111BN7777", "4500", "UPI"],
+                ]
+            return [paymode_header]
+
+        res = run_sheets_sync(
+            self.db,
+            self.settings,
+            trigger_type="manual",
+            fetcher=store_fetcher,
+            paymode_fetcher=paymode_fetcher,
+        )
+        self.assertEqual(res.rows_inserted, 2)
+
+        owner_client = TestClient(self.app)
+        self._login(owner_client, "owner1", "OwnerPass#2026")
+        bills = owner_client.get("/api/portal/bills-master").json()["bills"]
+        inv = [b for b in bills if b["bill_no"] == "111BN7777"][0]
+        self.assertEqual(inv["bill_amount"], 4500.0)
+        self.assertEqual(sum(s["amount"] for s in inv["settlements"]), 4500.0)
+
+
 if __name__ == "__main__":
     unittest.main()
