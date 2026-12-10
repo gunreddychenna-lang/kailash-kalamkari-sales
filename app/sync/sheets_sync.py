@@ -448,16 +448,20 @@ def _recalculate_invoice_master(db: Database, conn: Any, invoice_id: int) -> Non
     )
 
 
-def _acquire_sync_lock(db: Database, lock_name: str, owner: str, ttl_seconds: int) -> None:
+def _acquire_sync_lock(db: Database, lock_name: str, owner: str, ttl_seconds: int, force_after_seconds: int = 45) -> None:
     now = datetime.now(timezone.utc)
     expires = now + timedelta(seconds=ttl_seconds)
     with db.connection() as conn:
-        existing = db.fetch_one(conn, "SELECT lock_name, expires_at FROM sync_locks WHERE lock_name = ?", (lock_name,))
+        existing = db.fetch_one(conn, "SELECT lock_name, locked_at, expires_at FROM sync_locks WHERE lock_name = ?", (lock_name,))
         if existing:
             exp_dt = datetime.fromisoformat(str(existing["expires_at"]).replace("Z", "+00:00"))
             if exp_dt.tzinfo is None:
                 exp_dt = exp_dt.replace(tzinfo=timezone.utc)
-            if exp_dt > now:
+            locked_dt = datetime.fromisoformat(str(existing["locked_at"]).replace("Z", "+00:00"))
+            if locked_dt.tzinfo is None:
+                locked_dt = locked_dt.replace(tzinfo=timezone.utc)
+            age_secs = (now - locked_dt).total_seconds()
+            if exp_dt > now and not (owner.startswith("manual:") and age_secs >= force_after_seconds):
                 raise SyncLockError(f"Sync lock '{lock_name}' is currently held until {existing['expires_at']}")
             db.execute(conn, "DELETE FROM sync_locks WHERE lock_name = ?", (lock_name,))
         db.execute(

@@ -106,7 +106,7 @@ def load_settings() -> Settings:
         timezone_name="Asia/Kolkata",
         login_max_attempts=int(os.getenv("LOGIN_MAX_ATTEMPTS", "5")),
         login_window_minutes=int(os.getenv("LOGIN_WINDOW_MINUTES", "15")),
-        sync_lock_ttl_seconds=int(os.getenv("SYNC_LOCK_TTL_SECONDS", "600")),
+        sync_lock_ttl_seconds=int(os.getenv("SYNC_LOCK_TTL_SECONDS", "120")),
         google_service_account_json=os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON", ""),
         google_service_account_file=os.getenv("GOOGLE_SERVICE_ACCOUNT_FILE", ""),
         sheet_sources=sheet_sources,
