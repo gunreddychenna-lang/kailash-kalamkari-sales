@@ -117,7 +117,8 @@
     async function triggerSync() {
       try {
         const res = await apiFetch('/api/sync/trigger', { method: 'POST', body: JSON.stringify({ source_key: 'all' }) });
-        alert(`Sync #${res.run_id} finished: inserted ${res.rows_inserted}, edits ${res.edits_detected}, discount diffs ${res.discount_diffs}`);
+        const details = res.source_summary ? Object.entries(res.source_summary).map(([k,v]) => `• ${k}: ${v}`).join('\n') : '';
+        alert(`Sync #${res.run_id} finished: inserted ${res.rows_inserted}, edits ${res.edits_detected}, discount diffs ${res.discount_diffs}${details ? '\n\n' + details : ''}`);
         await loadAll();
       } catch (err) { alert('Sync failed: ' + err.message); }
     }

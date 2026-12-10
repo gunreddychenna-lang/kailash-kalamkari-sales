@@ -57,6 +57,7 @@ class SyncResult:
     deletes_detected: int
     discount_diffs: int
     error_message: Optional[str] = None
+    source_summary: Optional[Dict[str, str]] = None
 
 
 def _b64url(data: bytes) -> str:
@@ -501,6 +502,7 @@ def run_sheets_sync(
     edits_detected = 0
     deletes_detected = 0
     discount_diffs = 0
+    source_summary: Dict[str, str] = {}
 
     try:
         sources = [s for s in settings.sheet_sources if source_key == "all" or s.key == source_key]
@@ -508,8 +510,12 @@ def run_sheets_sync(
             raise ValueError(f"Unknown sheet source_key: {source_key}")
 
         for source in sources:
+          try:
+            src_inserted = 0
+            src_unchanged = 0
             raw_values = fetcher(source) if fetcher else fetch_sheet_values_with_retry(settings, source)
             if not raw_values:
+                source_summary[source.branch_code] = "0 rows (empty sheet)"
                 continue
             paymode_raw = paymode_fetcher(source) if paymode_fetcher else ([] if fetcher else fetch_paymode_values_with_retry(settings, source))
             paymode_totals = _build_paymode_map_from_rows(paymode_raw)
@@ -596,10 +602,9 @@ def run_sheets_sync(
                         )
                         continue
 
-                    if normalized["source_line_id"] in skipped_duplicate_sids:
-                        continue
-
                     sid = normalized["source_line_id"]
+                    if sid in skipped_duplicate_sids or sid in seen_source_ids:
+                        continue
                     seen_source_ids.add(sid)
 
                     if sid in existing_by_sid:
@@ -613,6 +618,7 @@ def run_sheets_sync(
                                 )
                                 touched_invoice_ids.add(int(prev["invoice_id"]))
                             rows_unchanged += 1
+                            src_unchanged += 1
                             continue
 
                         # Historical edit detected — DO NOT silently overwrite financial history!
@@ -758,6 +764,7 @@ def run_sheets_sync(
                             actor_user_id=triggered_by,
                         )
                     rows_inserted += 1
+                    src_inserted += 1
                     touched_invoice_ids.add(invoice_id)
 
                     if normalized["has_formula_discount_diff"]:
@@ -780,8 +787,9 @@ def run_sheets_sync(
                             ),
                         )
 
-                # Detect source deletions without deleting historical DB rows
-                for prev_sid, prev_row in existing_by_sid.items():
+                # Detect source deletions without deleting historical DB rows (skip if 0 valid rows were read)
+                if seen_source_ids or len(existing_by_sid) < 10:
+                  for prev_sid, prev_row in existing_by_sid.items():
                     if prev_sid not in seen_source_ids and not prev_row["is_source_deleted"]:
                         deletes_detected += 1
                         db.execute(
@@ -851,6 +859,9 @@ def run_sheets_sync(
 
                 for inv_id in touched_invoice_ids:
                     _recalculate_invoice_master(db, conn, inv_id)
+            source_summary[source.branch_code] = f"OK ({src_inserted} new, {src_unchanged} unchanged)"
+          except Exception as src_exc:
+            source_summary[source.branch_code] = f"ERROR: {str(src_exc)[:180]}"
 
         finished_at = datetime.now(timezone.utc).isoformat()
         with db.connection() as conn:
@@ -901,6 +912,7 @@ def run_sheets_sync(
             edits_detected=edits_detected,
             deletes_detected=deletes_detected,
             discount_diffs=discount_diffs,
+            source_summary=source_summary,
         )
     except Exception as exc:
         finished_at = datetime.now(timezone.utc).isoformat()
