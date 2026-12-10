@@ -201,6 +201,22 @@ def _header_map(headers: List[Any]) -> Dict[str, int]:
     return {str(h).strip().lower(): idx for idx, h in enumerate(headers) if str(h).strip()}
 
 
+_INVOICE_ALIASES = ["invoice no", "invoice_no", "bill no", "bil no", "bill number", "invoice", "invoice/bill number", "inv no", "inv_no", "bill"]
+_DATE_ALIASES = ["bill date", "bill_date", "date", "invoice date", "dt"]
+_PRODUCT_ALIASES = ["product", "product name", "item", "item name", "product/item name", "particulars", "description", "item description", "product description", "saree"]
+
+
+def _find_header_row(raw_values: List[List[Any]]) -> tuple[int, Dict[str, int]]:
+    for idx in range(min(10, len(raw_values))):
+        hmap = _header_map(raw_values[idx])
+        has_inv = any(a in hmap for a in _INVOICE_ALIASES)
+        has_prod = any(a in hmap for a in _PRODUCT_ALIASES)
+        has_date = any(a in hmap for a in _DATE_ALIASES)
+        if has_inv and (has_prod or has_date):
+            return idx, hmap
+    return 0, _header_map(raw_values[0])
+
+
 def _cell(row: List[Any], hmap: Dict[str, int], aliases: List[str], default: str = "") -> str:
     for alias in aliases:
         idx = hmap.get(alias.lower())
@@ -217,9 +233,9 @@ def normalize_sheet_row(
     row: List[Any],
     row_number: int,
 ) -> Optional[Dict[str, Any]]:
-    invoice_no = _cell(row, hmap, ["invoice no", "invoice_no", "bill no", "bil no", "bill number", "invoice", "invoice/bill number"])
-    bill_date_raw = _cell(row, hmap, ["bill date", "bill_date", "date", "invoice date"])
-    product_name = _cell(row, hmap, ["product", "product name", "item", "item name", "product/item name"])
+    invoice_no = _cell(row, hmap, _INVOICE_ALIASES)
+    bill_date_raw = _cell(row, hmap, _DATE_ALIASES)
+    product_name = _cell(row, hmap, _PRODUCT_ALIASES)
 
     if not invoice_no and not product_name:
         return None  # Blank trailing row
@@ -523,14 +539,14 @@ def run_sheets_sync(
                 continue
             paymode_raw = paymode_fetcher(source) if paymode_fetcher else ([] if fetcher else fetch_paymode_values_with_retry(settings, source))
             paymode_totals = _build_paymode_map_from_rows(paymode_raw)
-            hmap = _header_map(raw_values[0])
+            hdr_idx, hmap = _find_header_row(raw_values)
             seen_source_ids: set[str] = set()
             touched_invoice_ids: set[int] = set()
 
             # Pre-normalize rows and reject duplicate/excess lines whose sum exceeds PayMode bill total
             parsed_entries: List[Dict[str, Any]] = []
             by_inv_key: Dict[str, List[Dict[str, Any]]] = {}
-            for offset, raw_row in enumerate(raw_values[1:], start=2):
+            for offset, raw_row in enumerate(raw_values[hdr_idx + 1:], start=hdr_idx + 2):
                 normalized = normalize_sheet_row(source, hmap, raw_row, offset)
                 if normalized is None:
                     continue
@@ -863,7 +879,13 @@ def run_sheets_sync(
 
                 for inv_id in touched_invoice_ids:
                     _recalculate_invoice_master(db, conn, inv_id)
-            source_summary[source.branch_code] = f"OK ({src_inserted} new, {src_unchanged} unchanged)"
+            if src_inserted == 0 and src_unchanged == 0:
+                cols_preview = ", ".join(list(hmap.keys())[:8])
+                source_summary[source.branch_code] = (
+                    f"OK (0 new, 0 unchanged; tab='{source.sheet_name}', raw_rows={len(raw_values)}, hdr_row={hdr_idx + 1}, cols=[{cols_preview}])"
+                )
+            else:
+                source_summary[source.branch_code] = f"OK ({src_inserted} new, {src_unchanged} unchanged)"
           except Exception as src_exc:
             source_summary[source.branch_code] = f"ERROR: {str(src_exc)[:180]}"
 
