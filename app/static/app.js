@@ -91,6 +91,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
   const refreshBtn = document.getElementById("refresh-btn");
   if (refreshBtn) refreshBtn.addEventListener("click", loadPortalData);
+  initHiddenDiscountAuditTrigger();
 
   checkSession();
 });
@@ -725,4 +726,235 @@ function shareOwnerDailySummaryWhatsApp() {
   const total = rows.reduce((s, r) => s + (Number(r.amount) || 0), 0);
   const msg = `🌸 *KAILASH KALAMKARI — SALES SUMMARY*\nStore: ${selectedStore}\nTotal Sales: ${fmtINR(total)}\nLine Items: ${rows.length}`;
   window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`, "_blank");
+}
+
+
+// =========================================================================
+// 7. HIDDEN OWNER DISCOUNT & MARGIN AUDIT (Triple-tap KK logo)
+// =========================================================================
+let auditActiveTab = "staff";
+let auditEntityFilter = null; // { type: "staff"|"product", value: string, label: string }
+
+function initHiddenDiscountAuditTrigger() {
+  const logo = document.getElementById("kk-logo-trigger");
+  if (!logo) return;
+  let tapCount = 0;
+  let tapTimer = null;
+  logo.addEventListener("click", () => {
+    if (!isAdminUser()) return;
+    tapCount += 1;
+    clearTimeout(tapTimer);
+    if (tapCount >= 3) {
+      tapCount = 0;
+      openDiscountAuditModal();
+      return;
+    }
+    tapTimer = setTimeout(() => { tapCount = 0; }, 1200);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeDiscountAuditModal();
+  });
+}
+
+function isAuditExcludedRow(r) {
+  const amt = Number(r.amount) || 0;
+  const rate = Number(r.rate) || 0;
+  const disc = Number(r.discount) || 0;
+  const billNo = String(r.bill_no || "").trim().toUpperCase();
+  // Exclude negative-amount sales returns (SRV...) and Rs 1 dummy bills
+  if (r.is_return || amt < 0 || billNo.startsWith("SRV")) return true;
+  if (amt >= 0 && amt <= 1 && rate <= 1 && disc === 0) return true;
+  return false;
+}
+
+function openDiscountAuditModal() {
+  if (!isAdminUser()) return;
+  auditEntityFilter = null;
+  const searchEl = document.getElementById("audit-search-input");
+  if (searchEl) searchEl.value = "";
+  switchAuditTab("staff");
+  renderDiscountAuditModal();
+  document.getElementById("owner-discount-audit-modal")?.classList.remove("hidden");
+}
+
+function closeDiscountAuditModal() {
+  document.getElementById("owner-discount-audit-modal")?.classList.add("hidden");
+}
+
+function switchAuditTab(tab) {
+  auditActiveTab = tab;
+  ["staff", "products", "lines"].forEach((t) => {
+    const panel = document.getElementById(`audit-panel-${t}`);
+    const btn = document.getElementById(`audit-tab-btn-${t}`);
+    if (panel) panel.classList.toggle("hidden", t !== tab);
+    if (btn) {
+      btn.className = t === tab
+        ? "flex-1 sm:flex-none px-3 py-1.5 text-xs font-bold rounded-xl bg-white text-[#5C0612] shadow-sm font-traditional"
+        : "flex-1 sm:flex-none px-3 py-1.5 text-xs font-bold rounded-xl text-stone-600 font-traditional";
+    }
+  });
+}
+
+function filterAuditByStaff(key, label) {
+  auditEntityFilter = { type: "staff", value: key, label };
+  switchAuditTab("lines");
+  renderDiscountAuditModal();
+}
+
+function filterAuditByProduct(itemName) {
+  auditEntityFilter = { type: "product", value: itemName, label: itemName };
+  switchAuditTab("lines");
+  renderDiscountAuditModal();
+}
+
+function clearAuditEntityFilter() {
+  auditEntityFilter = null;
+  renderDiscountAuditModal();
+}
+
+function renderDiscountAuditModal() {
+  const fromDate = document.getElementById("from-date")?.value || "";
+  const toDate = document.getElementById("to-date")?.value || "";
+  const storeLabel = selectedStore === "All" ? "All Branches" : selectedStore;
+  const dateLabel = fromDate || toDate ? `${fromDate || "..."} to ${toDate || "..."}` : "All Time";
+  const scopeEl = document.getElementById("audit-scope-label");
+  if (scopeEl) scopeEl.textContent = `${storeLabel} • ${dateLabel} (Excludes ₹1 dummy & SRV returns)`;
+
+  const clearBtn = document.getElementById("audit-clear-filter-btn");
+  if (clearBtn) {
+    if (auditEntityFilter) {
+      clearBtn.textContent = `Clear: ${auditEntityFilter.label}`;
+      clearBtn.classList.remove("hidden");
+    } else {
+      clearBtn.classList.add("hidden");
+    }
+  }
+
+  const q = String(document.getElementById("audit-search-input")?.value || "").trim().toLowerCase();
+  const cleanRows = getFilteredRows().filter((r) => !isAuditExcludedRow(r));
+
+  let totalGross = 0, totalDisc = 0, totalNet = 0, discLineCount = 0;
+  const staffMap = {};
+  const prodMap = {};
+  const discLines = [];
+
+  cleanRows.forEach((r) => {
+    const net = Number(r.amount) || 0;
+    const disc = Math.max(0, Number(r.discount) || 0);
+    const gross = net + disc;
+    const staffKey = normAgentKey(r.sm_name);
+    const staffName = formatAgentDisplay(r.sm_name);
+    const itemName = String(r.item_name || "General Item").trim() || "General Item";
+    const qty = Number(r.qty) || 1;
+
+    totalGross += gross;
+    totalDisc += disc;
+    totalNet += net;
+    if (disc > 0) discLineCount += 1;
+
+    if (!staffMap[staffKey]) {
+      staffMap[staffKey] = { key: staffKey, name: staffName, gross: 0, disc: 0, net: 0, discLines: 0 };
+    }
+    staffMap[staffKey].gross += gross;
+    staffMap[staffKey].disc += disc;
+    staffMap[staffKey].net += net;
+    if (disc > 0) staffMap[staffKey].discLines += 1;
+
+    if (disc > 0) {
+      if (!prodMap[itemName]) {
+        prodMap[itemName] = { name: itemName, qty: 0, gross: 0, disc: 0, net: 0, agents: new Set() };
+      }
+      prodMap[itemName].qty += qty;
+      prodMap[itemName].gross += gross;
+      prodMap[itemName].disc += disc;
+      prodMap[itemName].net += net;
+      prodMap[itemName].agents.add(staffName);
+
+      discLines.push({
+        date: String(r.bill_date || "").slice(0, 10),
+        bill_no: String(r.bill_no || ""),
+        store: String(r.store_name || ""),
+        staffKey,
+        staffName,
+        itemName,
+        qty,
+        rate: Number(r.rate) || 0,
+        disc,
+        gross,
+        net,
+      });
+    }
+  });
+
+  const overallPct = totalGross > 0 ? ((totalDisc / totalGross) * 100).toFixed(2) : "0.00";
+  document.getElementById("audit-kpi-gross").textContent = fmtINR(totalGross);
+  document.getElementById("audit-kpi-disc").textContent = `${fmtINR(totalDisc)} (${overallPct}%)`;
+  document.getElementById("audit-kpi-net").textContent = fmtINR(totalNet);
+  document.getElementById("audit-kpi-count").textContent = `${discLineCount} lines`;
+
+  const staffRows = Object.values(staffMap)
+    .filter((s) => !q || s.name.toLowerCase().includes(q))
+    .sort((a, b) => b.disc - a.disc || b.gross - a.gross);
+
+  document.getElementById("audit-staff-tbody").innerHTML = staffRows.length
+    ? staffRows.map((s) => {
+        const pct = s.gross > 0 ? ((s.disc / s.gross) * 100).toFixed(2) : "0.00";
+        return `<tr class="hover:bg-amber-50/40 cursor-pointer" onclick="filterAuditByStaff('${escHtml(s.key).replace(/'/g, "\\'")}', '${escHtml(s.name).replace(/'/g, "\\'")}')">
+          <td class="p-3 font-bold text-stone-800 font-sans">${escHtml(s.name)}</td>
+          <td class="p-3 text-right">${s.discLines}</td>
+          <td class="p-3 text-right">${fmtINR(s.gross)}</td>
+          <td class="p-3 text-right font-bold text-rose-700">${fmtINR(s.disc)}</td>
+          <td class="p-3 text-right font-bold text-rose-700">${pct}%</td>
+          <td class="p-3 text-right font-black text-[#5C0612]">${fmtINR(s.net)}</td>
+        </tr>`;
+      }).join("")
+    : `<tr><td colspan="6" class="p-6 text-center text-stone-400">No staff sales in selected range.</td></tr>`;
+
+  const prodRows = Object.values(prodMap)
+    .filter((p) => !q || p.name.toLowerCase().includes(q) || Array.from(p.agents).some((a) => a.toLowerCase().includes(q)))
+    .sort((a, b) => b.disc - a.disc);
+
+  document.getElementById("audit-products-tbody").innerHTML = prodRows.length
+    ? prodRows.map((p) => {
+        const pct = p.gross > 0 ? ((p.disc / p.gross) * 100).toFixed(2) : "0.00";
+        const agentsStr = Array.from(p.agents).slice(0, 3).join(", ") + (p.agents.size > 3 ? ` +${p.agents.size - 3}` : "");
+        return `<tr class="hover:bg-amber-50/40 cursor-pointer" onclick="filterAuditByProduct('${escHtml(p.name).replace(/'/g, "\\'")}')">
+          <td class="p-3 font-bold text-stone-800 font-sans">${escHtml(p.name)}</td>
+          <td class="p-3 text-right">${p.qty}</td>
+          <td class="p-3 text-right">${fmtINR(p.gross)}</td>
+          <td class="p-3 text-right font-bold text-rose-700">${fmtINR(p.disc)}</td>
+          <td class="p-3 text-right font-bold text-rose-700">${pct}%</td>
+          <td class="p-3 text-stone-600 font-sans text-[11px]">${escHtml(agentsStr)}</td>
+        </tr>`;
+      }).join("")
+    : `<tr><td colspan="6" class="p-6 text-center text-stone-400">No discounted products in selected range.</td></tr>`;
+
+  const filteredLines = discLines
+    .filter((l) => {
+      if (auditEntityFilter) {
+        if (auditEntityFilter.type === "staff" && l.staffKey !== auditEntityFilter.value) return false;
+        if (auditEntityFilter.type === "product" && l.itemName !== auditEntityFilter.value) return false;
+      }
+      if (q) {
+        const hay = `${l.bill_no} ${l.staffName} ${l.itemName} ${l.store} ${l.date}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => b.disc - a.disc || b.date.localeCompare(a.date))
+    .slice(0, 250);
+
+  document.getElementById("audit-lines-tbody").innerHTML = filteredLines.length
+    ? filteredLines.map((l) => {
+        const pct = l.gross > 0 ? ((l.disc / l.gross) * 100).toFixed(1) : "0.0";
+        return `<tr class="hover:bg-amber-50/30">
+          <td class="p-3"><div class="font-bold text-stone-800">${escHtml(l.bill_no)}</div><div class="text-[10px] text-stone-500">${escHtml(l.date)} • ${escHtml(l.store)}</div></td>
+          <td class="p-3 font-sans font-semibold text-stone-700">${escHtml(l.staffName)}</td>
+          <td class="p-3 font-sans text-stone-700">${escHtml(l.itemName)}</td>
+          <td class="p-3 text-right text-stone-600">${fmtINR(l.rate)}×${l.qty}</td>
+          <td class="p-3 text-right font-bold text-rose-700">${fmtINR(l.disc)} <span class="text-[10px]">(${pct}%)</span></td>
+          <td class="p-3 text-right font-black text-[#5C0612]">${fmtINR(l.net)}</td>
+        </tr>`;
+      }).join("")
+    : `<tr><td colspan="6" class="p-6 text-center text-stone-400">No discounted bills match this filter.</td></tr>`;
 }

@@ -66,7 +66,7 @@
   <header id="standard-header" class="hidden bg-[#5C0612] text-white shadow-md sticky top-0 z-50 border-b-2 border-[#DAA520]">
     <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex justify-between items-center">
       <div class="flex items-center gap-3">
-        <div class="w-9 h-9 rounded-xl bg-[#EFE5C9] text-[#5C0612] flex items-center justify-center font-bold text-lg font-traditional border border-[#DAA520] shrink-0">
+        <div id="kk-logo-trigger" class="w-9 h-9 rounded-xl bg-[#EFE5C9] text-[#5C0612] flex items-center justify-center font-bold text-lg font-traditional border border-[#DAA520] shrink-0 select-none cursor-default">
           KK
         </div>
         <div>
@@ -640,6 +640,108 @@
               </tr>
             </thead>
             <tbody id="channel-agents-table" class="divide-y divide-[#E5D5C6]/30 font-numeric"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+
+  <!-- HIDDEN OWNER DISCOUNT AUDIT MODAL (Triggered by triple-tapping KK logo) -->
+  <div id="owner-discount-audit-modal" class="hidden fixed inset-0 z-[80] bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" onclick="if(event.target===this) closeDiscountAuditModal()">
+    <div class="bg-[#FFFDF9] w-full max-w-4xl max-h-[92vh] rounded-t-3xl sm:rounded-3xl border border-[#DAA520] warm-shadow flex flex-col overflow-hidden">
+      <div class="bg-[#5C0612] text-[#EFE5C9] px-5 py-4 flex justify-between items-center border-b-2 border-[#DAA520] shrink-0">
+        <div>
+          <h3 class="text-base sm:text-lg font-bold font-traditional tracking-wide">Owner Discount &amp; Margin Audit</h3>
+          <p id="audit-scope-label" class="text-[10px] text-stone-300 font-numeric mt-0.5">All Branches • All Time (Excludes ₹1 dummy &amp; SRV returns)</p>
+        </div>
+        <button onclick="closeDiscountAuditModal()" class="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-[#EFE5C9] flex items-center justify-center font-bold text-sm">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+
+      <div class="p-4 sm:p-5 overflow-y-auto space-y-4">
+        <!-- KPI SUMMARY -->
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 font-numeric">
+          <div class="bg-[#FAF6EE] p-3 rounded-2xl border border-[#E5D5C6]">
+            <span class="text-[9px] font-bold uppercase text-stone-500 font-traditional block">Gross Sales</span>
+            <strong id="audit-kpi-gross" class="text-base sm:text-lg font-black text-stone-800">₹0</strong>
+          </div>
+          <div class="bg-rose-50 p-3 rounded-2xl border border-rose-200">
+            <span class="text-[9px] font-bold uppercase text-rose-700 font-traditional block">Total Discount</span>
+            <strong id="audit-kpi-disc" class="text-base sm:text-lg font-black text-rose-700">₹0 (0%)</strong>
+          </div>
+          <div class="bg-emerald-50 p-3 rounded-2xl border border-emerald-200">
+            <span class="text-[9px] font-bold uppercase text-emerald-800 font-traditional block">Net Sales</span>
+            <strong id="audit-kpi-net" class="text-base sm:text-lg font-black text-emerald-800">₹0</strong>
+          </div>
+          <div class="bg-[#FAF6EE] p-3 rounded-2xl border border-[#E5D5C6]">
+            <span class="text-[9px] font-bold uppercase text-stone-500 font-traditional block">Discounted Items</span>
+            <strong id="audit-kpi-count" class="text-base sm:text-lg font-black text-[#5C0612]">0 lines</strong>
+          </div>
+        </div>
+
+        <!-- SEARCH & FILTER PILLS -->
+        <div class="flex flex-col sm:flex-row gap-2 sm:items-center justify-between">
+          <div class="flex bg-[#F3EFE9] p-1 rounded-2xl border border-[#E5D5C6] gap-1">
+            <button id="audit-tab-btn-staff" onclick="switchAuditTab('staff')" class="flex-1 sm:flex-none px-3 py-1.5 text-xs font-bold rounded-xl bg-white text-[#5C0612] shadow-sm font-traditional">Who Gave Discounts</button>
+            <button id="audit-tab-btn-products" onclick="switchAuditTab('products')" class="flex-1 sm:flex-none px-3 py-1.5 text-xs font-bold rounded-xl text-stone-600 font-traditional">Products Discounted</button>
+            <button id="audit-tab-btn-lines" onclick="switchAuditTab('lines')" class="flex-1 sm:flex-none px-3 py-1.5 text-xs font-bold rounded-xl text-stone-600 font-traditional">Bill-by-Bill Log</button>
+          </div>
+          <div class="flex items-center gap-2">
+            <input id="audit-search-input" type="text" oninput="renderDiscountAuditModal()" placeholder="Search staff, item, bill..." class="w-full sm:w-56 px-3 py-1.5 text-xs rounded-xl border border-[#E5D5C6] bg-white focus:outline-none focus:border-[#5C0612]" />
+            <button id="audit-clear-filter-btn" onclick="clearAuditEntityFilter()" class="hidden px-2.5 py-1.5 text-[10px] font-bold rounded-xl bg-[#5C0612] text-[#EFE5C9] whitespace-nowrap">Clear Filter</button>
+          </div>
+        </div>
+
+        <!-- TAB 1: BY STAFF -->
+        <div id="audit-panel-staff" class="overflow-x-auto rounded-2xl border border-[#E5D5C6]">
+          <table class="w-full text-left text-xs">
+            <thead>
+              <tr class="bg-[#F3EFE9] text-stone-700 uppercase text-[9px] font-bold border-b border-[#E5D5C6]">
+                <th class="p-3 font-traditional">Salesperson</th>
+                <th class="p-3 text-right font-traditional">Disc. Lines</th>
+                <th class="p-3 text-right font-traditional">Gross</th>
+                <th class="p-3 text-right font-traditional">Discount</th>
+                <th class="p-3 text-right font-traditional">Disc %</th>
+                <th class="p-3 text-right font-traditional">Net Sales</th>
+              </tr>
+            </thead>
+            <tbody id="audit-staff-tbody" class="divide-y divide-[#E5D5C6]/40 font-numeric"></tbody>
+          </table>
+        </div>
+
+        <!-- TAB 2: BY PRODUCT -->
+        <div id="audit-panel-products" class="hidden overflow-x-auto rounded-2xl border border-[#E5D5C6]">
+          <table class="w-full text-left text-xs">
+            <thead>
+              <tr class="bg-[#F3EFE9] text-stone-700 uppercase text-[9px] font-bold border-b border-[#E5D5C6]">
+                <th class="p-3 font-traditional">Product</th>
+                <th class="p-3 text-right font-traditional">Qty</th>
+                <th class="p-3 text-right font-traditional">Gross</th>
+                <th class="p-3 text-right font-traditional">Discount</th>
+                <th class="p-3 text-right font-traditional">Disc %</th>
+                <th class="p-3 font-traditional">Given By</th>
+              </tr>
+            </thead>
+            <tbody id="audit-products-tbody" class="divide-y divide-[#E5D5C6]/40 font-numeric"></tbody>
+          </table>
+        </div>
+
+        <!-- TAB 3: BILL-BY-BILL LOG -->
+        <div id="audit-panel-lines" class="hidden overflow-x-auto rounded-2xl border border-[#E5D5C6]">
+          <table class="w-full text-left text-xs">
+            <thead>
+              <tr class="bg-[#F3EFE9] text-stone-700 uppercase text-[9px] font-bold border-b border-[#E5D5C6]">
+                <th class="p-3 font-traditional">Date &amp; Bill</th>
+                <th class="p-3 font-traditional">Staff</th>
+                <th class="p-3 font-traditional">Product</th>
+                <th class="p-3 text-right font-traditional">Rate×Qty</th>
+                <th class="p-3 text-right font-traditional">Discount</th>
+                <th class="p-3 text-right font-traditional">Final</th>
+              </tr>
+            </thead>
+            <tbody id="audit-lines-tbody" class="divide-y divide-[#E5D5C6]/40 font-numeric"></tbody>
           </table>
         </div>
       </div>
